@@ -270,6 +270,95 @@ Summary of the decisions, detailed in the subsections:
 - **[Risk] systemd user units absent or restricted in minimal environments (containers, some WSL setups).]** → Mitigation: `install.sh` detects missing `systemctl --user`, installs binary only, and prints manual-run instructions; binary runs standalone with zero service prerequisites.
 - **[Risk] Large monolith imports (multi-MB single file) inflate memory during parse + transaction.]** → Mitigation: streaming line scanner (no full-file AST), insert batching inside the single transaction, memory-conscious strings (reuse line buffers); cap section count with a clear verify-time warning for pathological files.
 
+## Testing Strategy
+
+Testing runs continuously per milestone (see Migration Plan), not as a final phase. The pyramid concentrates effort where regressions are costliest: the parser (D6), storage and FTS behavior (D4, D5), and the wire contracts consumed by external clients (D7, D8, D10). Because the service core is transport-agnostic (D1), behavior is tested once below the adapters instead of three times above them.
+
+### Test Pyramid
+
+Four layers, fastest first. Everything lives at the cheapest layer that can express its failure mode:
+
+1. **Unit** — in-process, no external I/O: parser scanning decisions, budget packing, breadcrumb/token-estimate/slug helpers, error taxonomy, CLI flag mapping, and storage over `:memory:` SQLite.
+2. **Integration** — one real dependency per test: storage against a temp-file SQLite DB, HTTP handlers under `httptest`, the stdio loop driven through pipes. Real I/O, still one process; the outside world is stubbed.
+3. **Contract** — the stable promises external clients rely on, asserted independently of implementation: MCP tool schemas and JSON-RPC errors, REST status codes and JSON shapes, stdio/HTTP parity. Boundary: exactly what an MCP client, an agent script, or the SPA `fetch` observes.
+4. **End-to-end** — the shipped artifact: `serve` against a seeded DB, `stdio` via scripted sessions, and the M6 installed-service smoke test (`install.sh` → `systemctl --user status` → MCP + SPA + CLI green; D12). Boundary: the real binary, its real XDG DB path, its real embedding (D3).
+
+### Unit Tests
+
+- Standard Go `testing` package only; table-driven tests (`t.Run` subtests) are the default style in every package.
+- `internal/storage`: in-memory SQLite (`:memory:`) via `modernc.org/sqlite` (D2) — no file I/O, fast, fully isolated; each test opens a fresh DB, applies migrations (D13), and seeds via shared fixtures.
+- `internal/parser`: focused unit tests for fence-state tracking (` ``` ` and `~~~`, info strings), heading-stack push/pop across levels 1–6, front-matter extraction (`yaml.v3`) — plus the golden corpus (below).
+- `internal/core`: services run against the same in-memory storage (D1). Real SQLite is preferred over storage mocks: it is fast enough and removes mock-drift risk on SQL semantics.
+- Pure functions as exact input/output tables: `token_estimate = len/4`, breadcrumb construction, slug generation, greedy budget packing with truncation marker and `limit` clamping (D7), and the error-taxonomy-to-adapter mapping (D1).
+- `internal/cli`: cobra wiring — flag parsing, `--json` switching, exit-code mapping (`0`/`1`/`2`, D9) — with core calls stubbed where cheaper than the real thing.
+
+### Integration Tests
+
+- REST: `httptest` suites for every `/api/*` endpoint, asserting status codes, JSON bodies, and error contracts. These suites double as the source of truth for the frontend MSW mocks.
+- MCP over HTTP: `httptest` suite walking the full Streamable HTTP lifecycle (D8): `initialize` → capture `Mcp-Session-Id` → `tools/list` → `tools/call` → `DELETE /mcp` termination; negative cases: missing/stale session id, wrong `Accept` header, `GET /mcp` → `405`, `Mcp-Protocol-Version` validation.
+- MCP stdio: a harness pipes scripted JSON-RPC frames through stdin/stdout of the stdio loop and parses framed replies — complete conversations (`initialize` → `tools/call`), protocol errors, and malformed frames.
+- Storage on a real SQLite file in a temp dir: WAL artifacts, trigger-driven FTS sync on insert/update/delete (D5), foreign-key cascade deletes, migration application and `PRAGMA user_version` stamping (D13), one-writer discipline with concurrent readers (D4).
+- Round-trip fidelity: seed library → `export` → fresh DB → `import` → compare sections and contents; fenced blocks must survive verbatim (D6 export contract).
+- FTS5 smoke test: open a DB, create `sections_fts`, run a `bm25()` query — the CI guard against a driver build without FTS5 (D2).
+
+### Golden Corpus / Regression Tests
+
+- Location: `internal/parser/testdata/` — each fixture `NN-name.md` is paired with `NN-name.golden.json` holding the expected section list (titles, levels, breadcrumbs, contents, front matter, token estimates).
+- Corpus covers: nested headings (levels 1–6), sibling sections, headings inside ` ``` ` and `~~~` fences (must **not** split), leading prose before the first heading (Overview section, D6), empty sections, unclosed fences, missing/invalid front matter, and code-heavy documents.
+- Golden outputs are reviewed and committed. A parser change that alters output must deliberately regenerate them — the diff is the review artifact, protecting against silent chunking regressions (mitigation for the parser Risk above).
+- Spec traceability: every GIVEN/WHEN/THEN scenario across the six capability specs maps to at least one named automated test (`Test<Capability>_<Scenario>`). This mapping is the regression suite; a scenario without a test blocks milestone exit.
+- Regression tests live beside the code they test (`foo_test.go` next to `foo.go`, Go convention), organized by capability within each package.
+
+### Contract Tests
+
+- MCP tool contracts, transport-independent (driven directly against handlers/core): `search_libraries` and `query_docs` input/output schemas; actionable error messages (unknown or inactive `library_id` instructs the caller to run `search_libraries` first, D7); budget enforcement — greedy rank-order packing, `max_chars` truncation marker, `limit` clamped to ≤ 10.
+- REST contracts: for every endpoint, the full status-code set (200/201 success, 400 validation, 404 missing, 409 conflict, 500 unexpected) and the exact JSON shape of success and error bodies — the SPA is coded against these shapes (D10).
+- Transport parity: the same seeded DB and identical tool calls through stdio and through HTTP `/mcp` produce byte-equivalent results and error codes — enforcement of the D8 "reuse handlers" decision end to end. The CLI reuses `internal/core` too, keeping all three surfaces aligned (D1).
+
+### Frontend Tests
+
+- Vitest + Vue Test Utils for component logic in the Vue 3 `<script setup>` app (D11): library list filtering, activation-toggle persistence calls, drag-and-drop reorder emits, section tree navigation and expansion, markdown preview updates, import verify preview flow, and search playground rendering of budgeted results.
+- Network is stubbed with MSW (Mock Service Worker) handlers mirroring the REST contract tests — no real network calls in component tests.
+- ESLint gate: zero emoji characters anywhere in `web/src` (CI-enforced, per the D11 ban).
+- Build gate: `npm run build` must succeed with no external asset references in `web/dist` — the embedded binary must serve fully offline (D3).
+
+### Coverage Thresholds
+
+| Package / area | Threshold | Rationale |
+| --- | --- | --- |
+| `internal/storage` | ≥ 85% | data integrity is critical (D4, D5, D13) |
+| `internal/parser` | ≥ 90% | parsing correctness is the foundation (D6) |
+| `internal/core` | ≥ 85% | transport-neutral business logic (D1, D7) |
+| `internal/mcp` | ≥ 80% | protocol compliance (D8) |
+| `internal/api` | ≥ 80% | REST contract compliance (D10) |
+| `internal/cli` | ≥ 70% | thin adapters, hardest to test fully (D9) |
+| `internal/config` | ≥ 80% | XDG precedence rules (D12) |
+| `web/src` (Vitest) | ≥ 60% | component logic, not visual output (D11) |
+
+- Thresholds are enforced by CI gates: a PR dropping any package below its threshold fails — coverage is never waived manually.
+- Go `coverprofile` and Vitest coverage reports are published as CI artifacts on every run.
+
+### CI Test Pipeline
+
+**On every push and PR (`.github/workflows/ci.yml`):**
+
+- `go vet ./...`
+- `CGO_ENABLED=0 go build ./...` (also gates `go:embed` validity of `web/dist`, D3)
+- `go test ./... -race -coverprofile=coverage.out` (includes the FTS5 smoke test, D2)
+- Coverage threshold check against the table above (script or `go-test-coverage` action)
+- Frontend: `npm ci && npm run lint && npm run build && npx vitest run`
+
+**On tag push `v*` (`.github/workflows/release.yml`):** the full CI suite first, then the cross-compile matrix, `checksums.txt`, and the GitHub Release (D12). A release is never cut from a red tree.
+
+All tests must pass before merge to `main`. Milestone exit criteria include that milestone's slice of the pyramid (see Migration Plan).
+
+### Test Helpers and Infrastructure
+
+- `internal/storage` test helpers: in-memory DB factory (schema applied + seeded fixtures), on-disk temp DB factory for WAL/trigger tests, and assertion helpers for schema shape, trigger existence, and `PRAGMA user_version` (D13).
+- `internal/testutil` (shared): `httptest` server bootstrap over a seeded DB, golden-file comparison with readable diffs, corpus fixture loader, stdio conversation driver (write frames / read framed responses), and JSON-RPC client helpers for MCP calls.
+- `internal/parser/testdata/`: the committed golden corpus (`.md` + `.golden.json` pairs), referenced by name from parser tests.
+- Frontend setup: MSW handlers as the single mock of the REST contract, Vitest config with coverage reporter, ESLint config carrying the emoji ban (D11).
+
 ## Migration Plan
 
 This is a greenfield build; "migration" here means **build order, deployment, and rollback**. No upgrade path precedes v1.
@@ -297,7 +386,7 @@ This is a greenfield build; "migration" here means **build order, deployment, an
 - Because each release is a new static binary, "downgrade" = reinstall an older release asset through the same script; the DB persists (D13 migrations make older binaries refuse newer schemas loudly rather than corrupting data — version check before startup, clear error message).
 - Content-level backup/restore at any time: `export` writes a portable `.md`; imports are idempotent with `--id`/`--upsert`.
 
-**Testing & verification (run continuously per milestone):** go unit + in-memory-SQLite integration tests; `httptest` suites for `/api` and `/mcp`; a stdio harness driving MCP handlers end-to-end; golden parser corpus; frontend lint/build; final milestone runs the full installed-service smoke test.
+**Testing & verification:** per-milestone testing follows the Testing Strategy section above.
 
 ## Open Questions
 

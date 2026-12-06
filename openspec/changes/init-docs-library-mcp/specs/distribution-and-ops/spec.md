@@ -114,3 +114,34 @@ The repository MUST provide an automated release workflow triggered by pushing a
 #### Scenario: Frontend embedded in binary
 - **WHEN** a released binary is run
 - **THEN** the web UI is served without any separate frontend download
+
+### Requirement: Continuous integration testing pipeline
+The repository MUST provide a CI workflow that runs on every push and pull request. It MUST run Go vetting, static building with CGO disabled, all Go tests with the race detector enabled, frontend linting and building, and frontend component tests. It MUST enforce per-package coverage thresholds and block merges on any test failure.
+
+#### Scenario: Push triggers CI
+- **WHEN** code is pushed to any branch
+- **THEN** the CI workflow runs all test steps
+
+#### Scenario: Pull request blocked on test failure
+- **WHEN** a pull request has failing tests
+- **THEN** the CI check fails and the pull request cannot merge
+
+#### Scenario: Pull request passes with all tests green
+- **WHEN** all tests pass and every package meets its coverage threshold
+- **THEN** the CI check passes
+
+#### Scenario: Coverage threshold enforcement
+- **WHEN** a package's coverage drops below its threshold
+- **THEN** the CI check fails with a message identifying the package and its coverage
+
+#### Scenario: Race detector catches data races
+- **WHEN** a data race exists in concurrent code
+- **THEN** go test -race fails the CI check
+
+#### Scenario: Frontend tests run in CI
+- **WHEN** the CI workflow runs
+- **THEN** frontend lint, build, and Vitest component tests all execute
+
+#### Scenario: Release workflow runs tests before publishing
+- **WHEN** a version tag is pushed
+- **THEN** the release workflow runs the full test suite before cross-compilation and release publication, and aborts on any test failure
