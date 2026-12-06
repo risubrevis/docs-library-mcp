@@ -17,10 +17,17 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-// queryer matches *sql.DB and *sql.Tx, letting helpers run against either.
+// queryer matches *sql.DB and *sql.Tx for reads, letting helpers run against
+// either.
 type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// executor matches *sql.DB and *sql.Tx for writes, letting helpers run against
+// either.
+type executor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // collectRows drains rows with the given scan function and closes them.

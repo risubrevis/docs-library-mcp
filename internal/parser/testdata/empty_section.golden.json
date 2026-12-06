@@ -1,0 +1,49 @@
+{
+  "library": {
+    "id": "empty-spots",
+    "name": "Empty Spots",
+    "version": "",
+    "description": "",
+    "tags": [],
+    "active": true
+  },
+  "sections": [
+    {
+      "title": "Shell",
+      "breadcrumb": "Shell",
+      "heading_level": 1,
+      "content": "",
+      "token_estimate": 0,
+      "sort_order": 0
+    },
+    {
+      "title": "Variables",
+      "breadcrumb": "Shell > Variables",
+      "heading_level": 2,
+      "content": "Shell variables hold strings and numbers.",
+      "token_estimate": 10,
+      "sort_order": 1
+    },
+    {
+      "title": "Aliases",
+      "breadcrumb": "Shell > Aliases",
+      "heading_level": 2,
+      "content": "",
+      "token_estimate": 0,
+      "sort_order": 2
+    },
+    {
+      "title": "Quoting",
+      "breadcrumb": "Shell > Quoting",
+      "heading_level": 2,
+      "content": "Single quotes preserve every character literally.",
+      "token_estimate": 12,
+      "sort_order": 3
+    }
+  ],
+  "errors": [],
+  "warnings": [
+    "empty section \"Shell\"",
+    "empty section \"Shell > Aliases\""
+  ]
+}

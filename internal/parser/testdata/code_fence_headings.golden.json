@@ -1,0 +1,54 @@
+{
+  "library": {
+    "id": "parser-notes-0-1",
+    "name": "Parser Notes",
+    "version": "0.1",
+    "description": "",
+    "tags": [],
+    "active": true
+  },
+  "sections": [
+    {
+      "title": "Fenced code",
+      "breadcrumb": "Fenced code",
+      "heading_level": 1,
+      "content": "Hash lines inside fences are plain content, never headings.",
+      "token_estimate": 14,
+      "sort_order": 0
+    },
+    {
+      "title": "Backtick fences",
+      "breadcrumb": "Fenced code > Backtick fences",
+      "heading_level": 2,
+      "content": "A Python snippet whose comment looks like a heading:\n\n```python\n# this is a comment\ndef main():\n    print(\"hello\")\n```",
+      "token_estimate": 29,
+      "sort_order": 1
+    },
+    {
+      "title": "Tilde fences",
+      "breadcrumb": "Fenced code > Tilde fences",
+      "heading_level": 2,
+      "content": "~~~python\n# not a heading either\nprint(\"still inside\")\n~~~",
+      "token_estimate": 14,
+      "sort_order": 2
+    },
+    {
+      "title": "Indented fences",
+      "breadcrumb": "Fenced code > Indented fences",
+      "heading_level": 2,
+      "content": "Indented by three spaces and still a fence:\n\n   ```bash\n   # comment inside an indented fence\n   echo done\n   ```",
+      "token_estimate": 28,
+      "sort_order": 3
+    },
+    {
+      "title": "Longer marker closes shorter opener",
+      "breadcrumb": "Fenced code > Longer marker closes shorter opener",
+      "heading_level": 2,
+      "content": "`````\n```\nnested-looking lines\n\n# even this is not a heading\n```\n`````",
+      "token_estimate": 17,
+      "sort_order": 4
+    }
+  ],
+  "errors": [],
+  "warnings": []
+}

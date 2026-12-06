@@ -31,8 +31,19 @@ const (
 // sec.ID is non-zero it is used instead of the AUTOINCREMENT value. A parent
 // must exist and belong to the same library; zero timestamps default to now.
 func (db *DB) InsertSection(ctx context.Context, sec Section) (int64, error) {
+	return insertSection(ctx, db, sec)
+}
+
+// InsertSectionTx inserts a section inside a caller-managed transaction with
+// the same validation as InsertSection; bulk imports interleave library and
+// section writes this way (design D4).
+func InsertSectionTx(ctx context.Context, tx *sql.Tx, sec Section) (int64, error) {
+	return insertSection(ctx, tx, sec)
+}
+
+func insertSection(ctx context.Context, q queryer, sec Section) (int64, error) {
 	if sec.ParentID != nil {
-		parent, err := fetchSection(db, ctx, *sec.ParentID)
+		parent, err := fetchSection(q, ctx, *sec.ParentID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, notFound("parent section", *sec.ParentID)
 		}
@@ -49,7 +60,7 @@ func (db *DB) InsertSection(ctx context.Context, sec Section) (int64, error) {
 
 	createdAt, updatedAt := fillTimestamps(sec.CreatedAt, sec.UpdatedAt)
 	var sectionID int64
-	if err := db.QueryRowContext(ctx, insertSectionSQL,
+	if err := q.QueryRowContext(ctx, insertSectionSQL,
 		nullableID(sec.ID),
 		sec.LibraryID, sec.ParentID,
 		sec.Title, sec.Breadcrumb, sec.HeadingLevel, sec.Content, sec.TokenEstimate,

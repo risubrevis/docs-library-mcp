@@ -20,13 +20,23 @@ const deleteLibrarySQL = `DELETE FROM libraries WHERE id = ?`
 // InsertLibrary stores a new library. Zero timestamps default to now; the ID
 // must be provided (it is the human-readable slug).
 func (db *DB) InsertLibrary(ctx context.Context, lib Library) error {
+	return insertLibrary(ctx, db.DB, lib)
+}
+
+// InsertLibraryTx inserts a library inside a caller-managed transaction so
+// multi-record operations such as imports stay atomic (design D4).
+func InsertLibraryTx(ctx context.Context, tx *sql.Tx, lib Library) error {
+	return insertLibrary(ctx, tx, lib)
+}
+
+func insertLibrary(ctx context.Context, q executor, lib Library) error {
 	tags, err := encodeTags(lib.Tags)
 	if err != nil {
 		return err
 	}
 	createdAt, updatedAt := fillTimestamps(lib.CreatedAt, lib.UpdatedAt)
 
-	if _, err := db.ExecContext(ctx, insertLibrarySQL,
+	if _, err := q.ExecContext(ctx, insertLibrarySQL,
 		lib.ID, lib.Name, lib.Version, lib.Description, tags,
 		boolToInt(lib.IsActive), lib.SortOrder,
 		formatTime(createdAt), formatTime(updatedAt),
@@ -38,7 +48,17 @@ func (db *DB) InsertLibrary(ctx context.Context, lib Library) error {
 
 // GetLibrary returns the library with the given ID, or ErrNotFound.
 func (db *DB) GetLibrary(ctx context.Context, id string) (*Library, error) {
-	lib, err := scanLibrary(db.QueryRowContext(ctx, selectLibrarySQL, id))
+	return getLibrary(ctx, db, id)
+}
+
+// GetLibraryTx loads a library inside a caller-managed transaction, so
+// conflict checks observe exactly the state the transaction modifies.
+func GetLibraryTx(ctx context.Context, tx *sql.Tx, id string) (*Library, error) {
+	return getLibrary(ctx, tx, id)
+}
+
+func getLibrary(ctx context.Context, q queryer, id string) (*Library, error) {
+	lib, err := scanLibrary(q.QueryRowContext(ctx, selectLibrarySQL, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound("library", id)
 	}
@@ -157,7 +177,17 @@ func (db *DB) SetLibraryActive(ctx context.Context, id string, active bool) erro
 // DeleteLibrary removes the library; all its sections and their FTS entries
 // disappear through the foreign-key cascade.
 func (db *DB) DeleteLibrary(ctx context.Context, id string) error {
-	result, err := db.ExecContext(ctx, deleteLibrarySQL, id)
+	return deleteLibrary(ctx, db.DB, id)
+}
+
+// DeleteLibraryTx deletes a library inside a caller-managed transaction; the
+// foreign-key cascade removes its sections and their FTS entries.
+func DeleteLibraryTx(ctx context.Context, tx *sql.Tx, id string) error {
+	return deleteLibrary(ctx, tx, id)
+}
+
+func deleteLibrary(ctx context.Context, q executor, id string) error {
+	result, err := q.ExecContext(ctx, deleteLibrarySQL, id)
 	if err != nil {
 		return fmt.Errorf("delete library %q: %w", id, err)
 	}

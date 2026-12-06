@@ -1,0 +1,67 @@
+{
+  "library": {
+    "id": "code-cookbook-1-2",
+    "name": "Code Cookbook",
+    "version": "1.2",
+    "description": "A collection of runnable examples",
+    "tags": [
+      "code",
+      "examples"
+    ],
+    "active": true
+  },
+  "sections": [
+    {
+      "title": "Introduction",
+      "breadcrumb": "Introduction",
+      "heading_level": 1,
+      "content": "Examples use both fence styles.",
+      "token_estimate": 7,
+      "sort_order": 0
+    },
+    {
+      "title": "Go basics",
+      "breadcrumb": "Introduction > Go basics",
+      "heading_level": 2,
+      "content": "```go\nfunc main() {\n    fmt.Println(\"hi\")  // # inside a fence\n}\n```",
+      "token_estimate": 17,
+      "sort_order": 1
+    },
+    {
+      "title": "Shell recipes",
+      "breadcrumb": "Introduction > Shell recipes",
+      "heading_level": 2,
+      "content": "",
+      "token_estimate": 0,
+      "sort_order": 2
+    },
+    {
+      "title": "Quoted heredoc",
+      "breadcrumb": "Introduction > Shell recipes > Quoted heredoc",
+      "heading_level": 3,
+      "content": "~~~bash\n# set -euo pipefail\ncat <<'EOF'\n## looks like a heading\nEOF\n~~~",
+      "token_estimate": 17,
+      "sort_order": 3
+    },
+    {
+      "title": "Backticks inside tildes",
+      "breadcrumb": "Introduction > Shell recipes > Backticks inside tildes",
+      "heading_level": 3,
+      "content": "~~~bash\necho `date`\n```\nnot a closing fence\n```\n~~~",
+      "token_estimate": 12,
+      "sort_order": 4
+    },
+    {
+      "title": "Data formats",
+      "breadcrumb": "Introduction > Data formats",
+      "heading_level": 2,
+      "content": "```json\n{\n  \"name\": \"demo\"\n}\n```",
+      "token_estimate": 8,
+      "sort_order": 5
+    }
+  ],
+  "errors": [],
+  "warnings": [
+    "empty section \"Introduction > Shell recipes\""
+  ]
+}

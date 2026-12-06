@@ -1,0 +1,38 @@
+{
+  "library": {
+    "id": "http-reference-1-0",
+    "name": "HTTP Reference",
+    "version": "1.0",
+    "description": "",
+    "tags": [],
+    "active": true
+  },
+  "sections": [
+    {
+      "title": "Methods",
+      "breadcrumb": "Methods",
+      "heading_level": 1,
+      "content": "HTTP methods define the action performed on a resource.",
+      "token_estimate": 13,
+      "sort_order": 0
+    },
+    {
+      "title": "GET",
+      "breadcrumb": "Methods > GET",
+      "heading_level": 2,
+      "content": "Retrieves a representation of the resource.",
+      "token_estimate": 10,
+      "sort_order": 1
+    },
+    {
+      "title": "POST",
+      "breadcrumb": "Methods > POST",
+      "heading_level": 2,
+      "content": "Creates a new subordinate resource.",
+      "token_estimate": 8,
+      "sort_order": 2
+    }
+  ],
+  "errors": [],
+  "warnings": []
+}
