@@ -30,6 +30,15 @@ func printIssues(out io.Writer, label string, issues []string) {
 	}
 }
 
+// activeStateLabel renders the enable/disable state of a library or section
+// so listings and trees distinguish the two at a glance.
+func activeStateLabel(active bool) string {
+	if active {
+		return "active"
+	}
+	return "inactive"
+}
+
 func nonNilStrings(items []string) []string {
 	if items == nil {
 		return []string{}

@@ -31,5 +31,7 @@ func newRootCommand(version, commit string) *cobra.Command {
 	rootCmd.AddCommand(newVerifyCmd())
 	rootCmd.AddCommand(newImportCmd())
 	rootCmd.AddCommand(newExportCmd())
+	rootCmd.AddCommand(newLibCmd())
+	rootCmd.AddCommand(newSectionCmd())
 	return rootCmd
 }

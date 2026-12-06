@@ -432,3 +432,37 @@ func (db *DB) DeleteSection(ctx context.Context, id int64) error {
 	}
 	return requireRowsAffected(result, "section", id)
 }
+
+// ActiveSectionCounts reports how many active sections each library owns.
+// Libraries without active sections are absent from the result.
+func (db *DB) ActiveSectionCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT library_id, COUNT(*) FROM sections WHERE is_active = 1 GROUP BY library_id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("count active sections per library: %w", err)
+	}
+	counts, err := collectRows(rows, scanSectionCount)
+	if err != nil {
+		return nil, fmt.Errorf("count active sections per library: %w", err)
+	}
+
+	countsByLibrary := make(map[string]int, len(counts))
+	for _, entry := range counts {
+		countsByLibrary[entry.libraryID] = entry.count
+	}
+	return countsByLibrary, nil
+}
+
+type sectionCount struct {
+	libraryID string
+	count     int
+}
+
+func scanSectionCount(row rowScanner) (sectionCount, error) {
+	var entry sectionCount
+	if err := row.Scan(&entry.libraryID, &entry.count); err != nil {
+		return sectionCount{}, err
+	}
+	return entry, nil
+}

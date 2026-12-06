@@ -15,7 +15,7 @@ func TestRootHelpDiscoversDocumentCommands(t *testing.T) {
 		{
 			args: []string{"--help"},
 			contains: []string{
-				"verify", "import", "export",
+				"verify", "import", "export", "lib", "section",
 			},
 		},
 		{

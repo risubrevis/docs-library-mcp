@@ -11,18 +11,22 @@ import (
 
 	"github.com/risubrevis/docs-library-mcp/internal/parser"
 	"github.com/risubrevis/docs-library-mcp/internal/storage"
+	"github.com/risubrevis/docs-library-mcp/internal/testutil"
 )
 
 const corpusDir = "../parser/testdata"
 
 // runCLI executes the full command tree with the given arguments and returns
 // the captured stdout, stderr, and execution error. Each call builds a fresh
-// command tree, so flag state never leaks between runs.
+// command tree, so flag state never leaks between runs. Stdin is pinned to an
+// empty buffer so delete-confirmation paths see a deterministic
+// non-interactive stdin, whatever the test runner attached.
 func runCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
 
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
 	root := newRootCommand("test", "test")
+	root.SetIn(&bytes.Buffer{})
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	root.SetArgs(args)
@@ -44,7 +48,86 @@ func readCorpus(t *testing.T, name string) string {
 	return string(content)
 }
 
-// parseCorpus parses a reviewed corpus fixture; a parse failure here means the
+// seedDatabase creates a migrated SQLite file for command runs and closes it
+// before the command tree opens its own connection.
+func seedDatabase(t *testing.T, seed func(db *storage.DB)) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "docs.db")
+	db, err := storage.Open(path)
+	if err != nil {
+		t.Fatalf("open seed database %s: %v", path, err)
+	}
+	defer db.Close()
+	if err := storage.RunMigrations(db); err != nil {
+		t.Fatalf("migrate seed database %s: %v", path, err)
+	}
+	seed(db)
+	return path
+}
+
+// seedLibrariesFixture stores one active and one inactive library, the two
+// states default listings and --all must distinguish.
+func seedLibrariesFixture(t *testing.T, db *storage.DB) {
+	t.Helper()
+
+	testutil.SeedLibrary(t, db, storage.Library{
+		ID:          "api-guide",
+		Name:        "API Guide",
+		Version:     "2.1",
+		Description: "REST and GraphQL endpoints",
+		Tags:        []string{"api", "rest"},
+		IsActive:    true,
+	})
+	testutil.SeedLibrary(t, db, storage.Library{
+		ID:          "legacy-notes",
+		Name:        "Legacy Notes",
+		Version:     "0.9",
+		Description: "Older guide kept for reference",
+		IsActive:    false,
+	})
+}
+
+// seedSectionTree stores a two-level tree and returns the generated section
+// ids keyed by title, giving tests both ids and hierarchy in one lookup.
+func seedSectionTree(t *testing.T, db *storage.DB, libraryID string) map[string]int64 {
+	t.Helper()
+
+	seeds := []struct {
+		title      string
+		parent     string
+		breadcrumb string
+		level      int
+	}{
+		{title: "Getting started", breadcrumb: "Getting started", level: 1},
+		{title: "Installation", parent: "Getting started", breadcrumb: "Getting started > Installation", level: 2},
+		{title: "Configuration", parent: "Getting started", breadcrumb: "Getting started > Configuration", level: 2},
+		{title: "Authentication", breadcrumb: "Authentication", level: 1},
+	}
+	ids := make(map[string]int64, len(seeds))
+	for i, want := range seeds {
+		var parent *int64
+		if want.parent != "" {
+			parentID := ids[want.parent]
+			parent = &parentID
+		}
+		id := testutil.SeedSection(t, db, storage.Section{
+			LibraryID:     libraryID,
+			ParentID:      parent,
+			Title:         want.title,
+			Breadcrumb:    want.breadcrumb,
+			HeadingLevel:  want.level,
+			Content:       "Content for " + want.title + ".",
+			TokenEstimate: len(want.title) / 4,
+			SortOrder:     i,
+			IsActive:      true,
+		})
+		ids[want.title] = id
+	}
+	return ids
+}
+
+// corpusPath parses a reviewed corpus fixture; a parse failure here means the
 // corpus itself changed, not the CLI.
 func parseCorpus(t *testing.T, name string) *parser.ParseResult {
 	t.Helper()

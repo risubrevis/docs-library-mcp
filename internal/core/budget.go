@@ -1,0 +1,115 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Output-budget policy for MCP query_docs and REST POST /api/search (D7).
+// The limit is clamped to a small maximum instead of erroring, and section
+// content is packed greedily in BM25 rank order into a character budget.
+const (
+	DefaultSearchLimit    = 5
+	MaxSearchLimit        = 10
+	DefaultSearchMaxChars = 6000
+)
+
+// TruncationMarker is appended to section content that was cut to fit the
+// budget, so consumers can tell the output is partial.
+const TruncationMarker = "\n[... truncated ...]"
+
+const breadcrumbSeparator = " > "
+
+// BudgetOptions carries the caller-supplied output budget; zero values mean
+// the defaults, and out-of-range values are clamped rather than rejected.
+type BudgetOptions struct {
+	Limit    int
+	MaxChars int
+}
+
+// BudgetResult is the outcome of a budgeted search: the packed results, how
+// many rows the query produced before packing, whether anything was cut or
+// dropped, and the Markdown rendering of exactly those results.
+type BudgetResult struct {
+	Results          []SearchResult
+	TotalFound       int
+	Truncated        bool
+	RenderedMarkdown string
+}
+
+// normalizeLimit clamps the requested result count to the D7 policy.
+func normalizeLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		return MaxSearchLimit
+	}
+	return limit
+}
+
+// normalizeMaxChars falls back to the default budget for zero or negative
+// requests; positive budgets are honored as-is so callers can shrink freely.
+func normalizeMaxChars(maxChars int) int {
+	if maxChars <= 0 {
+		return DefaultSearchMaxChars
+	}
+	return maxChars
+}
+
+// packResults fills the character budget in the given rank order. Results
+// that fit are kept whole; the first result that no longer fits is cut to the
+// remaining budget and marked truncated, ending the pass. The budget counts
+// section content only — Markdown headers add a small fixed overhead per
+// section on top of it.
+func packResults(results []SearchResult, maxChars int) ([]SearchResult, bool) {
+	packed := make([]SearchResult, 0, len(results))
+	used := 0
+
+	for _, result := range results {
+		remaining := maxChars - used
+		if remaining <= 0 {
+			return packed, true
+		}
+		if len(result.Content) <= remaining {
+			packed = append(packed, result)
+			used += len(result.Content)
+			continue
+		}
+		if remaining <= len(TruncationMarker) {
+			return packed, true
+		}
+		result.Content = result.Content[:remaining-len(TruncationMarker)] + TruncationMarker
+		return append(packed, result), true
+	}
+	return packed, false
+}
+
+// RenderMarkdown renders search results as self-contained Markdown blocks: a
+// header line with the breadcrumb path and section id, then the content.
+func RenderMarkdown(results []SearchResult) string {
+	if len(results) == 0 {
+		return ""
+	}
+
+	blocks := make([]string, 0, len(results))
+	for _, result := range results {
+		blocks = append(blocks, renderSearchResult(result))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func renderSearchResult(result SearchResult) string {
+	return fmt.Sprintf("## %s\n*section_id: %d*\n\n%s", displayPath(result), result.SectionID, result.Content)
+}
+
+// displayPath returns the full breadcrumb path ending at the section title.
+// Stored breadcrumbs already end with the section's own title (top-level
+// sections have a breadcrumb equal to the title), so the title is appended
+// only when it is missing.
+func displayPath(result SearchResult) string {
+	if result.Breadcrumb == result.Title || strings.HasSuffix(result.Breadcrumb, breadcrumbSeparator+result.Title) {
+		return result.Breadcrumb
+	}
+	return result.Breadcrumb + breadcrumbSeparator + result.Title
+}

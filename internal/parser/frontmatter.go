@@ -93,6 +93,12 @@ func isDelimiter(line string) bool {
 	return strings.TrimRight(line, " \t\r") == frontMatterDelimiter
 }
 
+// GenerateLibraryID exposes the documented id convention to other packages
+// (core services) so hand-created libraries slug identically to imports.
+func GenerateLibraryID(name, version string) string {
+	return generateLibraryID(name, version)
+}
+
 // generateLibraryID builds the identifier convention used when front matter
 // omits id: a slugged name, suffixed with the slugged version when present
 // (e.g. "Vue.js" + "3.5" -> "vue-js-3-5").
