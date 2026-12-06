@@ -3,13 +3,13 @@ package cli
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/risubrevis/docs-library-mcp/internal/config"
 	"github.com/risubrevis/docs-library-mcp/internal/parser"
 	"github.com/risubrevis/docs-library-mcp/internal/storage"
 )
@@ -50,7 +50,9 @@ func newImportCmd() *cobra.Command {
 Warnings, such as empty sections, are reported but never block; validation errors refuse the import before anything is written. CLI flags override the frontmatter values.
 
 Conflict handling: without a conflict flag, an existing library id fails without modification; --replace deletes the existing library and imports the file in its place; --upsert updates an existing library to match the file, or creates it when missing.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp import ./vue.md --replace --json
+  docs-library-mcp import ./vue.md --id vue --name "Vue 3"`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runImport(cmd, args[0], opts)
 		},
@@ -64,13 +66,13 @@ Conflict handling: without a conflict flag, an existing library id fails without
 	flags.BoolVar(&opts.upsert, "upsert", false, "update an existing library with this id to match the file, or create it when it is missing")
 	flags.BoolVar(&opts.inactive, "inactive", false, "import the library as inactive, overriding the frontmatter active value")
 	flags.BoolVar(&opts.json, "json", false, "emit the result as machine-readable JSON")
-	flags.StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	flags.StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
 func runImport(cmd *cobra.Command, path string, opts importOptions) error {
 	if opts.replace && opts.upsert {
-		return errors.New("--replace and --upsert are mutually exclusive")
+		return usageErrorf("--replace and --upsert are mutually exclusive")
 	}
 
 	content, err := os.ReadFile(path)

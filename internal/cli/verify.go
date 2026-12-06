@@ -50,7 +50,9 @@ func newVerifyCmd() *cobra.Command {
 Verify is a dry run: it never writes to storage.
 
 Exit status: 0 when the document has no errors (warnings alone pass without --strict); non-zero when the document has errors, or when --strict escalates warnings to errors.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp verify ./vue.md --strict
+  docs-library-mcp verify ./vue.md --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runVerify(cmd, args[0], opts)
 		},

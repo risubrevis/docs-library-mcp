@@ -1,0 +1,187 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const (
+	embeddedIndexMarker  = "docs-library-mcp"
+	spaPlaceholderMarker = "SPA placeholder"
+)
+
+func newTestServer() *Server {
+	return New("127.0.0.1:0", nil)
+}
+
+// request runs a request through the fully wrapped handler, middleware
+// included, and returns the recorded response.
+func request(t *testing.T, srv *Server, r *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	srv.httpd.Handler.ServeHTTP(recorder, r)
+	return recorder
+}
+
+func bufferLogger(buf *bytes.Buffer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(buf, nil))
+}
+
+func assertJSONError(t *testing.T, recorder *httptest.ResponseRecorder, status int, message string) {
+	t.Helper()
+	if recorder.Code != status {
+		t.Errorf("status = %d, want %d", recorder.Code, status)
+	}
+	wantType := "application/json; charset=utf-8"
+	if got := recorder.Header().Get("Content-Type"); got != wantType {
+		t.Errorf("content type = %q, want %q", got, wantType)
+	}
+	var body errorBody
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", recorder.Body.String(), err)
+	}
+	if body.Error != message {
+		t.Errorf("error = %q, want %q", body.Error, message)
+	}
+}
+
+func TestRootServesEmbeddedIndex(t *testing.T) {
+	recorder := request(t, newTestServer(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	wantType := "text/html; charset=utf-8"
+	if got := recorder.Header().Get("Content-Type"); got != wantType {
+		t.Errorf("content type = %q, want %q", got, wantType)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, embeddedIndexMarker) || !strings.Contains(body, spaPlaceholderMarker) {
+		t.Errorf("index response missing placeholder markers, body:\n%s", body)
+	}
+}
+
+func TestUnknownSPARouteFallsBackToIndex(t *testing.T) {
+	recorder := request(t, newTestServer(), httptest.NewRequest(http.MethodGet, "/foo/bar", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	if !strings.Contains(recorder.Body.String(), spaPlaceholderMarker) {
+		t.Errorf("fallback should serve the index, body:\n%s", recorder.Body.String())
+	}
+}
+
+func TestReservedAPIRespondsNotImplemented(t *testing.T) {
+	recorder := request(t, newTestServer(), httptest.NewRequest(http.MethodGet, "/api/libraries", nil))
+	assertJSONError(t, recorder, http.StatusNotImplemented, "not implemented")
+}
+
+func TestUnknownAPIPathRespondsNotFound(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"unknown get", http.MethodGet, "/api/foo"},
+		{"api root", http.MethodGet, "/api"},
+		{"trailing slash", http.MethodGet, "/api/libraries/"},
+		{"unknown post", http.MethodPost, "/api/foo"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := request(t, newTestServer(), httptest.NewRequest(tc.method, tc.path, nil))
+			assertJSONError(t, recorder, http.StatusNotFound, "not found")
+		})
+	}
+}
+
+func TestMCPRouteGatesMethods(t *testing.T) {
+	srv := newTestServer()
+
+	t.Run("get is rejected with allow header", func(t *testing.T) {
+		recorder := request(t, srv, httptest.NewRequest(http.MethodGet, "/mcp", nil))
+		assertJSONError(t, recorder, http.StatusMethodNotAllowed, "method not allowed")
+		if got := recorder.Header().Get("Allow"); got != "POST, DELETE" {
+			t.Errorf("allow header = %q, want %q", got, "POST, DELETE")
+		}
+	})
+	t.Run("post is reserved", func(t *testing.T) {
+		recorder := request(t, srv, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		assertJSONError(t, recorder, http.StatusNotImplemented, "not implemented")
+	})
+	t.Run("delete is reserved", func(t *testing.T) {
+		recorder := request(t, srv, httptest.NewRequest(http.MethodDelete, "/mcp", nil))
+		assertJSONError(t, recorder, http.StatusNotImplemented, "not implemented")
+	})
+}
+
+func TestSPARouteRejectsNonGETMethods(t *testing.T) {
+	recorder := request(t, newTestServer(), httptest.NewRequest(http.MethodPost, "/some/page", nil))
+
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusMethodNotAllowed)
+	}
+	if got := recorder.Header().Get("Allow"); got != "GET, HEAD" {
+		t.Errorf("allow header = %q, want %q", got, "GET, HEAD")
+	}
+}
+
+func TestRecoveryMiddleware(t *testing.T) {
+	buf := &bytes.Buffer{}
+	handler := recoveryMiddleware(bufferLogger(buf), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	}))
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/panicking", nil))
+
+	assertJSONError(t, recorder, http.StatusInternalServerError, "internal server error")
+
+	logged := buf.String()
+	for _, want := range []string{"http handler panic", "boom", "stack"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("panic log missing %q:\n%s", want, logged)
+		}
+	}
+}
+
+func TestLoggingMiddleware(t *testing.T) {
+	buf := &bytes.Buffer{}
+	handler := loggingMiddleware(bufferLogger(buf), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte("created"))
+	}))
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/some/path", nil))
+
+	if recorder.Code != http.StatusCreated {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusCreated)
+	}
+	logged := buf.String()
+	for _, want := range []string{"method=POST", "path=/some/path", "status=201", "duration_ms="} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("access log missing %q:\n%s", want, logged)
+		}
+	}
+}
+
+func TestLoggingMiddlewareDefaultsToStatusOK(t *testing.T) {
+	buf := &bytes.Buffer{}
+	handler := loggingMiddleware(bufferLogger(buf), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("implicit 200"))
+	}))
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if !strings.Contains(buf.String(), "status=200") {
+		t.Errorf("access log should record the implicit 200:\n%s", buf.String())
+	}
+}

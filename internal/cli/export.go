@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/risubrevis/docs-library-mcp/internal/config"
 	"github.com/risubrevis/docs-library-mcp/internal/parser"
 	"github.com/risubrevis/docs-library-mcp/internal/storage"
 )
@@ -23,13 +24,15 @@ func newExportCmd() *cobra.Command {
 		Long: `Renders the library metadata as YAML frontmatter (id, name, version, description, tags, active) followed by the full section tree as headings at their stored levels, ordered by sort_order.
 
 The document is a valid import file: it round-trips through import without external metadata.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp export vue
+  docs-library-mcp export vue --output vue.md`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runExport(cmd, args[0], opts)
 		},
 	}
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "write the document to this file instead of stdout")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 

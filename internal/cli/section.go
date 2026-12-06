@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/risubrevis/docs-library-mcp/internal/config"
 	"github.com/risubrevis/docs-library-mcp/internal/core"
 )
 
@@ -69,7 +70,9 @@ func newSectionCmd() *cobra.Command {
 		Long: `Lists a library's sections and toggles, moves, or deletes individual sections by id.
 
 Section ids appear in lib show --tree and section list. Moves reposition a section among its siblings (--up, --down) or change its parent (--parent <section-id>, rebuilding the breadcrumbs of the whole subtree). Deleting cascades to child sections and asks for confirmation unless --force is passed.`,
-		Args: cobra.NoArgs,
+		Example: `docs-library-mcp section list vue
+  docs-library-mcp section move 42 --up`,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -97,13 +100,15 @@ func newSectionListCmd() *cobra.Command {
 		Long: `Prints every section of the library with its id, heading level, state, and breadcrumb, ordered by display position. The breadcrumb shows where each section sits in the hierarchy.
 
 Active and inactive sections both appear; the state column tells them apart. --json emits the same data as a JSON array.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp section list vue
+  docs-library-mcp section list vue --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSectionList(cmd, args[0], opts)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the listing as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -160,7 +165,7 @@ func printSections(out io.Writer, libraryID string, sections []core.Section) {
 func parseSectionID(rawID string) (int64, error) {
 	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid section id %q: must be an integer", rawID)
+		return 0, usageErrorf("invalid section id %q: must be an integer", rawID)
 	}
 	return id, nil
 }
@@ -190,13 +195,15 @@ func newSectionEnableCmd() *cobra.Command {
 		Long: `Sets the section's active flag to true. Parent and child sections are unaffected.
 
 The change persists and is visible through section list and search.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp section enable 42
+  docs-library-mcp section enable 42 --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSectionSetState(cmd, args[0], opts, true)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the section as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -208,13 +215,15 @@ func newSectionDisableCmd() *cobra.Command {
 		Long: `Sets the section's active flag to false. Parent and child sections are unaffected.
 
 The change persists and is visible through section list, where the section shows as inactive.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp section disable 42
+  docs-library-mcp section disable 42 --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSectionSetState(cmd, args[0], opts, false)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the section as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -272,7 +281,9 @@ func newSectionMoveCmd() *cobra.Command {
   --parent <sid>  make the section a child of the given section, appended after that parent's existing children
 
 Reparenting rebuilds the breadcrumbs of the section and its whole subtree. A section cannot be moved under itself or one of its own descendants.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp section move 42 --down
+  docs-library-mcp section move 42 --parent 7 --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSectionMove(cmd, args[0], opts)
 		},
@@ -281,7 +292,7 @@ Reparenting rebuilds the breadcrumbs of the section and its whole subtree. A sec
 	cmd.Flags().BoolVar(&opts.down, "down", false, "swap the section one slot later among its siblings")
 	cmd.Flags().StringVar(&opts.parent, "parent", "", "make the section a child of this section id")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the moved section as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -346,9 +357,9 @@ func exactlyOneMoveAction(opts sectionMoveOptions) error {
 	}
 	switch {
 	case count == 0:
-		return fmt.Errorf("no move requested: pass --up, --down, or --parent <section-id>")
+		return usageErrorf("no move requested: pass --up, --down, or --parent <section-id>")
 	case count > 1:
-		return fmt.Errorf("only one move action allowed: pass a single --up, --down, or --parent <section-id>")
+		return usageErrorf("only one move action allowed: pass a single --up, --down, or --parent <section-id>")
 	}
 	return nil
 }
@@ -365,14 +376,15 @@ func newSectionDeleteCmd() *cobra.Command {
 		Short: "Delete a section together with its child sections",
 		Long: `Removes the section and cascades the deletion to every child under it. This cannot be undone.
 
-Without --force the command asks for confirmation on an interactive terminal. In a non-interactive context — pipes, scripts, agents — it refuses to run and leaves the section untouched; pass --force to approve the deletion from automation.`,
-		Args: cobra.ExactArgs(1),
+		Without --force the command asks for confirmation on an interactive terminal. In a non-interactive context — pipes, scripts, agents — it refuses to run and leaves the section untouched; pass --force to approve the deletion from automation.`,
+		Example: `docs-library-mcp section delete 42 --force`,
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSectionDelete(cmd, args[0], opts)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.force, "force", false, "delete immediately without a confirmation prompt")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 

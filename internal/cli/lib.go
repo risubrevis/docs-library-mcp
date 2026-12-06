@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/risubrevis/docs-library-mcp/internal/config"
 	"github.com/risubrevis/docs-library-mcp/internal/core"
 )
 
@@ -72,8 +73,12 @@ func newLibCmd() *cobra.Command {
 		Short: "Inspect and manage stored documentation libraries",
 		Long: `Lists, inspects, and edits stored documentation libraries.
 
+
+
 lib list prints every library (active ones only by default), lib show renders one library's metadata and optionally its section tree, and update, enable, disable, and delete adjust metadata, state, and ordering. Deleting removes the library together with all of its sections and asks for confirmation unless --force is passed.`,
-		Args: cobra.NoArgs,
+		Example: `docs-library-mcp lib list --all
+  docs-library-mcp lib show vue --tree`,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -102,15 +107,17 @@ func newLibListCmd() *cobra.Command {
 		Short: "List stored libraries, active ones only by default",
 		Long: `Lists libraries in display order with their active section counts.
 
-By default only active libraries appear, so a missing library may simply be disabled. --all adds inactive libraries and labels every row with its state. --json emits the same data as a JSON array.`,
-		Args: cobra.NoArgs,
+		By default only active libraries appear, so a missing library may simply be disabled. --all adds inactive libraries and labels every row with its state. --json emits the same data as a JSON array.`,
+		Example: `docs-library-mcp lib list --all
+  docs-library-mcp lib list --json`,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLibList(cmd, opts)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.all, "all", false, "include inactive libraries and label every row with its state")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the listing as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -171,14 +178,16 @@ func newLibShowCmd() *cobra.Command {
 		Long: `Prints the library's id, name, version, description, tags, active state, and display position.
 
 --tree appends the full section hierarchy as an indented tree, including section ids so they can be fed straight into section commands. --json emits the same data as machine-readable JSON.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp lib show vue --tree
+  docs-library-mcp lib show vue --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLibShow(cmd, args[0], opts)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.tree, "tree", false, "append the library's full section hierarchy as an indented tree")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the library as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -281,7 +290,9 @@ func newLibUpdateCmd() *cobra.Command {
 		Long: `Applies the given flags to the stored library; untouched fields keep their current value.
 
 --name, --version, and --description change metadata, and --order repositions the library in listings (positions outside the current range clamp to the ends, and every other library renumbers into a consistent 0..n-1 sequence). The library id itself never changes, so existing references stay stable.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp lib update vue --name "Vue 3" --order 0
+  docs-library-mcp lib update vue --description "Component framework docs" --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLibUpdate(cmd, args[0], opts)
 		},
@@ -291,7 +302,7 @@ func newLibUpdateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.description, "description", "", "new library description")
 	cmd.Flags().IntVar(&opts.order, "order", 0, "new display position in lib list (0 = first)")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the updated library as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -348,7 +359,7 @@ func libraryUpdateInput(cmd *cobra.Command, opts libUpdateOptions) (core.Library
 	orderRequested := cmd.Flags().Changed("order")
 
 	if !orderRequested && !libraryHasInput(input) {
-		return input, orderRequested, fmt.Errorf("nothing to update: pass --name, --version, --description, or --order")
+		return input, orderRequested, usageErrorf("nothing to update: pass --name, --version, --description, or --order")
 	}
 	return input, orderRequested, nil
 }
@@ -370,13 +381,15 @@ func newLibEnableCmd() *cobra.Command {
 		Long: `Sets the library's active flag to true.
 
 The change persists: lib list without --all shows the library again, and search over its sections resumes. Content stays untouched.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp lib enable vue
+  docs-library-mcp lib enable vue --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLibSetState(cmd, args[0], opts, true)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the library as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -388,13 +401,15 @@ func newLibDisableCmd() *cobra.Command {
 		Long: `Sets the library's active flag to false.
 
 The change persists: the library disappears from the default lib list and from search, while lib list --all still shows it with its inactive state. Content stays untouched.`,
-		Args: cobra.ExactArgs(1),
+		Example: `docs-library-mcp lib disable vue
+  docs-library-mcp lib disable vue --json`,
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLibSetState(cmd, args[0], opts, false)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.json, "json", false, "emit the library as machine-readable JSON")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
@@ -439,14 +454,15 @@ func newLibDeleteCmd() *cobra.Command {
 		Short: "Delete a library together with all of its sections",
 		Long: `Removes the library and cascades the deletion to every section under it, including their full-text index entries. This cannot be undone.
 
-Without --force the command asks for confirmation on an interactive terminal. In a non-interactive context — pipes, scripts, agents — it refuses to run and leaves the library untouched; pass --force to approve the deletion from automation.`,
-		Args: cobra.ExactArgs(1),
+		Without --force the command asks for confirmation on an interactive terminal. In a non-interactive context — pipes, scripts, agents — it refuses to run and leaves the library untouched; pass --force to approve the deletion from automation.`,
+		Example: `docs-library-mcp lib delete vue --force`,
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runLibDelete(cmd, args[0], opts)
 		},
 	}
 	cmd.Flags().BoolVar(&opts.force, "force", false, "delete immediately without a confirmation prompt")
-	cmd.Flags().StringVar(&opts.dbPath, "db", defaultDatabasePath(), "SQLite database file")
+	cmd.Flags().StringVar(&opts.dbPath, "db", config.Default().DBPath, "SQLite database file")
 	return cmd
 }
 
