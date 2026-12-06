@@ -1,11 +1,15 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
 
-// reservedAPIRoutes lists the REST endpoints that tasks 4.4-4.6 implement
-// (design D10 names the first three). Reserving the exact patterns keeps
-// unknown /api/* paths on the JSON 404 handler instead of letting them fall
-// through to the SPA.
+	"github.com/risubrevis/docs-library-mcp/internal/api"
+)
+
+// reservedAPIRoutes keeps a 501 surface for the REST endpoints when the
+// server runs without an open database (handler-shell tests, degraded builds):
+// requests get a deliberate signal instead of a panic-converted 500. With a
+// database attached, internal/api owns every /api route.
 var reservedAPIRoutes = []string{
 	"GET /api/libraries",
 	"GET /api/libraries/{id}",
@@ -24,8 +28,12 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) registerAPIRoutes() {
-	for _, pattern := range reservedAPIRoutes {
-		s.mux.HandleFunc(pattern, notImplemented)
+	if s.db == nil {
+		for _, pattern := range reservedAPIRoutes {
+			s.mux.HandleFunc(pattern, notImplemented)
+		}
+	} else {
+		api.NewHandler(s.db).RegisterRoutes(s.mux)
 	}
 	s.mux.HandleFunc("/api", apiNotFound)
 	s.mux.HandleFunc("/api/{path...}", apiNotFound)
@@ -35,8 +43,8 @@ func (s *Server) registerMCPRoutes() {
 	s.mux.HandleFunc("/mcp", mcpPlaceholder)
 }
 
-// notImplemented marks endpoints reserved for later milestones so clients
-// receive a deliberate 501 instead of a silent 404.
+// notImplemented marks endpoints the current build cannot serve so clients
+// receive a deliberate 501 instead of a silent failure.
 func notImplemented(w http.ResponseWriter, _ *http.Request) {
 	writeJSONError(w, http.StatusNotImplemented, "not implemented")
 }
