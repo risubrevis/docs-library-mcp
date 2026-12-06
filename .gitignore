@@ -1,0 +1,41 @@
+# Go
+*.exe
+*.dll
+*.so
+*.dylib
+docs-library-mcp
+/bin/
+
+# Go test/build artifacts
+*.test
+*.out
+coverage.txt
+
+# Frontend
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+web/.vite/
+
+# IDE / Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Database
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# OS
+Thumbs.db
+
+# OpenSpec (keep spec artifacts, ignore generated)
+.openspec.yaml.bak
+
+# Build output
+dist/
