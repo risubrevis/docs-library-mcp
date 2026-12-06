@@ -15,6 +15,10 @@ coverage.txt
 web/node_modules/
 web/dist/*
 !web/dist/.gitkeep
+!web/dist/index.html
+!web/dist/style.css
+!web/dist/app.js
+!web/dist/favicon.svg
 web/.vite/
 
 # IDE / Editor
@@ -38,4 +42,4 @@ Thumbs.db
 .openspec.yaml.bak
 
 # Build output
-dist/
+/dist/
