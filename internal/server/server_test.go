@@ -3,11 +3,15 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/risubrevis/docs-library-mcp/internal/mcp"
+	"github.com/risubrevis/docs-library-mcp/internal/testutil"
 )
 
 const (
@@ -118,6 +122,46 @@ func TestMCPRouteGatesMethods(t *testing.T) {
 	t.Run("delete is reserved", func(t *testing.T) {
 		recorder := request(t, srv, httptest.NewRequest(http.MethodDelete, "/mcp", nil))
 		assertJSONError(t, recorder, http.StatusNotImplemented, "not implemented")
+	})
+}
+
+// With a database open, the real Streamable HTTP transport takes /mcp:
+// initialize answers with a session header and the negotiated protocol
+// version, while the method gate keeps non-transport verbs out.
+func TestMCPRouteServesStreamableHTTP(t *testing.T) {
+	srv := New("127.0.0.1:0", testutil.NewMemoryDB(t))
+
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":%q}}`, mcp.ProtocolVersion)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	recorder := request(t, srv, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("initialize status = %d, want %d (body: %s)", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if recorder.Header().Get("Mcp-Session-Id") == "" {
+		t.Error("initialize must issue a Mcp-Session-Id header")
+	}
+	var handshake struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &handshake); err != nil {
+		t.Fatalf("decode initialize response %q: %v", recorder.Body.String(), err)
+	}
+	if handshake.Result.ProtocolVersion != mcp.ProtocolVersion {
+		t.Errorf("negotiated protocolVersion = %q, want %q", handshake.Result.ProtocolVersion, mcp.ProtocolVersion)
+	}
+
+	t.Run("get is still rejected by the transport", func(t *testing.T) {
+		recorder := request(t, srv, httptest.NewRequest(http.MethodGet, "/mcp", nil))
+		if recorder.Code != http.StatusMethodNotAllowed {
+			t.Errorf("status = %d, want %d", recorder.Code, http.StatusMethodNotAllowed)
+		}
+		if got := recorder.Header().Get("Allow"); got != "POST, DELETE" {
+			t.Errorf("allow header = %q, want %q", got, "POST, DELETE")
+		}
 	})
 }
 

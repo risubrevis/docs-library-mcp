@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/risubrevis/docs-library-mcp/internal/api"
+	"github.com/risubrevis/docs-library-mcp/internal/mcp"
 )
 
 // reservedAPIRoutes keeps a 501 surface for the REST endpoints when the
@@ -40,7 +41,12 @@ func (s *Server) registerAPIRoutes() {
 }
 
 func (s *Server) registerMCPRoutes() {
-	s.mux.HandleFunc("/mcp", mcpPlaceholder)
+	if s.db == nil {
+		s.mux.HandleFunc("/mcp", mcpUnavailable)
+		return
+	}
+	transport := mcp.NewHTTPTransport(s.db)
+	s.mux.HandleFunc("/mcp", transport.ServeHTTP)
 }
 
 // notImplemented marks endpoints the current build cannot serve so clients
@@ -53,10 +59,11 @@ func apiNotFound(w http.ResponseWriter, _ *http.Request) {
 	writeJSONError(w, http.StatusNotFound, "not found")
 }
 
-// mcpPlaceholder reserves /mcp for the Streamable HTTP transport (M4),
-// which sends requests via POST and tears sessions down via DELETE. Other
-// methods get an explicit Allow surface rather than a bare 404.
-func mcpPlaceholder(w http.ResponseWriter, r *http.Request) {
+// mcpUnavailable keeps /mcp behind the same deliberate 501 surface as the
+// reserved API routes when no database is open: a protocol-only method like
+// initialize would otherwise answer successfully and later tool calls would
+// degrade into recovery-middleware 500s.
+func mcpUnavailable(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost, http.MethodDelete:
 		writeJSONError(w, http.StatusNotImplemented, "not implemented")
