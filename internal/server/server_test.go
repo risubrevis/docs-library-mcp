@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	embeddedIndexMarker  = "docs-library-mcp"
-	spaPlaceholderMarker = "SPA placeholder"
+	embeddedIndexMarker = "docs-library-mcp"
+	spaAppMarker        = `<div id="app">`
 )
 
 func newTestServer() *Server {
@@ -65,7 +65,7 @@ func TestRootServesEmbeddedIndex(t *testing.T) {
 		t.Errorf("content type = %q, want %q", got, wantType)
 	}
 	body := recorder.Body.String()
-	if !strings.Contains(body, embeddedIndexMarker) || !strings.Contains(body, spaPlaceholderMarker) {
+	if !strings.Contains(body, embeddedIndexMarker) || !strings.Contains(body, spaAppMarker) {
 		t.Errorf("index response missing placeholder markers, body:\n%s", body)
 	}
 }
@@ -76,7 +76,7 @@ func TestUnknownSPARouteFallsBackToIndex(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
 	}
-	if !strings.Contains(recorder.Body.String(), spaPlaceholderMarker) {
+	if !strings.Contains(recorder.Body.String(), spaAppMarker) {
 		t.Errorf("fallback should serve the index, body:\n%s", recorder.Body.String())
 	}
 }

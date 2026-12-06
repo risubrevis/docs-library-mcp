@@ -69,35 +69,74 @@ func TestSmokeIndexServesEmbeddedPlaceholder(t *testing.T) {
 	assertContentType(t, recorder, "text/html; charset=utf-8")
 	assertCacheControl(t, recorder, "no-cache")
 	assertServesEmbeddedAsset(t, recorder, indexAsset)
-	if !strings.Contains(recorder.Body.String(), spaPlaceholderMarker) {
+	if !strings.Contains(recorder.Body.String(), spaAppMarker) {
 		t.Errorf("index body missing placeholder marker:\n%s", recorder.Body.String())
 	}
 }
 
-// Assets must carry their declared type and the immutable cache policy. The
-// text/javascript type is the RFC 9239 name for application/javascript.
+// Assets must carry their declared MIME type and the immutable cache
+// policy. The Vite build produces hashed filenames, so the test
+// discovers assets dynamically from the embedded FS rather
+// than hardcoding placeholder names.
 func TestSmokePlaceholderAssetsServeWithDeclaredTypes(t *testing.T) {
 	const assetCache = "public, max-age=31536000, immutable"
 
-	cases := []struct {
-		path        string
-		contentType string
-	}{
-		{"/style.css", "text/css; charset=utf-8"},
-		{"/app.js", "text/javascript; charset=utf-8"},
-		{"/favicon.svg", "image/svg+xml"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.path, func(t *testing.T) {
-			recorder := smokeGet(t, tc.path)
+	assets := smokeAssets(t)
+	checked := 0
+	err := fs.WalkDir(assets, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := path
+		if d.IsDir() || strings.HasSuffix(name, ".gitkeep") || strings.HasSuffix(name, "index.html") {
+			return nil
+		}
 
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
-			}
-			assertContentType(t, recorder, tc.contentType)
-			assertCacheControl(t, recorder, assetCache)
-			assertServesEmbeddedAsset(t, recorder, strings.TrimPrefix(tc.path, "/"))
-		})
+		recorder := smokeGet(t, "/"+name)
+		if recorder.Code != http.StatusOK {
+			t.Errorf("asset %q: status = %d, want 200", name, recorder.Code)
+			return nil
+		}
+		assertCacheControl(t, recorder, assetCache)
+
+		wantType := expectedAssetMIME(name)
+		if got := recorder.Header().Get("Content-Type"); got != wantType {
+			t.Errorf("asset %q: content type = %q, want %q", name, got, wantType)
+		}
+
+		want, rerr := fs.ReadFile(assets, name)
+		if rerr != nil {
+			t.Fatalf("embedded asset %q unreadable: %v", name, rerr)
+		}
+		if !bytes.Equal(recorder.Body.Bytes(), want) {
+			t.Errorf("asset %q: served body differs from embedded bytes", name)
+		}
+		checked++
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk embedded dist: %v", err)
+	}
+	if checked == 0 {
+		t.Fatal("no non-index assets found in embedded dist; build may be empty")
+	}
+	if checked == 0 {
+		t.Fatal("no non-index assets found in embedded dist; build may be empty")
+	}
+}
+
+func expectedAssetMIME(name string) string {
+	switch {
+	case strings.HasSuffix(name, ".css"):
+		return "text/css; charset=utf-8"
+	case strings.HasSuffix(name, ".js"):
+		return "text/javascript; charset=utf-8"
+	case strings.HasSuffix(name, ".svg"):
+		return "image/svg+xml"
+	case strings.HasSuffix(name, ".json"):
+		return "application/json; charset=utf-8"
+	default:
+		return "application/octet-stream"
 	}
 }
 

@@ -1,0 +1,14 @@
+{
+  "command": "dev",
+  "root": "/home/admin/Projects/docs-library-mcp",
+  "configFile": null,
+  "mode": "development",
+  "pid": 1444290,
+  "startTime": "linux:1795972938:62844723",
+  "urls": {
+    "local": [
+      "http://localhost:5175/"
+    ],
+    "network": []
+  }
+}

@@ -30,7 +30,7 @@ func TestRegression_SPARootServesWebUI(t *testing.T) {
 	}
 	assertContentType(t, recorder, "text/html; charset=utf-8")
 	body := recorder.Body.String()
-	if !strings.Contains(body, embeddedIndexMarker) || !strings.Contains(body, spaPlaceholderMarker) {
+	if !strings.Contains(body, embeddedIndexMarker) || !strings.Contains(body, spaAppMarker) {
 		t.Errorf("root response is not the web UI index:\n%s", body)
 	}
 }
