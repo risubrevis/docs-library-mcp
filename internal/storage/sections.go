@@ -1,0 +1,423 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const sectionColumns = `id, library_id, parent_id, title, breadcrumb, heading_level, content, token_estimate, sort_order, is_active, created_at, updated_at`
+
+const insertSectionSQL = `INSERT INTO sections (
+	id, library_id, parent_id, title, breadcrumb, heading_level,
+	content, token_estimate, sort_order, is_active, created_at, updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id`
+
+const selectSectionSQL = `SELECT ` + sectionColumns + ` FROM sections WHERE id = ?`
+
+const deleteSectionSQL = `DELETE FROM sections WHERE id = ?`
+
+// Direction values accepted by MoveSection.
+const (
+	DirectionUp   = "up"
+	DirectionDown = "down"
+)
+
+// InsertSection stores a new section and returns its generated ID. When
+// sec.ID is non-zero it is used instead of the AUTOINCREMENT value. A parent
+// must exist and belong to the same library; zero timestamps default to now.
+func (db *DB) InsertSection(ctx context.Context, sec Section) (int64, error) {
+	if sec.ParentID != nil {
+		parent, err := fetchSection(db, ctx, *sec.ParentID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, notFound("parent section", *sec.ParentID)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("load parent section %d: %w", *sec.ParentID, err)
+		}
+		if parent.LibraryID != sec.LibraryID {
+			return 0, fmt.Errorf(
+				"insert section in library %q: parent section %d belongs to library %q",
+				sec.LibraryID, *sec.ParentID, parent.LibraryID,
+			)
+		}
+	}
+
+	createdAt, updatedAt := fillTimestamps(sec.CreatedAt, sec.UpdatedAt)
+	var sectionID int64
+	if err := db.QueryRowContext(ctx, insertSectionSQL,
+		nullableID(sec.ID),
+		sec.LibraryID, sec.ParentID,
+		sec.Title, sec.Breadcrumb, sec.HeadingLevel, sec.Content, sec.TokenEstimate,
+		sec.SortOrder, boolToInt(sec.IsActive),
+		formatTime(createdAt), formatTime(updatedAt),
+	).Scan(&sectionID); err != nil {
+		return 0, fmt.Errorf("insert section %q into library %q: %w", sec.Title, sec.LibraryID, err)
+	}
+	return sectionID, nil
+}
+
+func nullableID(id int64) any {
+	if id == 0 {
+		return nil
+	}
+	return id
+}
+
+// GetSection returns the section with the given ID, or ErrNotFound.
+func (db *DB) GetSection(ctx context.Context, id int64) (*Section, error) {
+	section, err := fetchSection(db, ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound("section", id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get section %d: %w", id, err)
+	}
+	return &section, nil
+}
+
+// ListSections returns the flat section list of a library ordered by
+// sort_order (sibling groups interleave).
+func (db *DB) ListSections(ctx context.Context, libraryID string) ([]Section, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT `+sectionColumns+` FROM sections WHERE library_id = ? ORDER BY sort_order, id`,
+		libraryID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list sections for library %q: %w", libraryID, err)
+	}
+	sections, err := collectRows(rows, scanSection)
+	if err != nil {
+		return nil, fmt.Errorf("list sections for library %q: %w", libraryID, err)
+	}
+	return sections, nil
+}
+
+// ListSectionTree returns the library's sections in depth-first order: every
+// section appears after its parent, siblings keep their sort_order.
+func (db *DB) ListSectionTree(ctx context.Context, libraryID string) ([]Section, error) {
+	sections, err := db.ListSections(ctx, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	return orderDepthFirst(sections), nil
+}
+
+func orderDepthFirst(sections []Section) []Section {
+	children := make(map[int64][]Section, len(sections))
+	var roots []Section
+	for _, section := range sections {
+		if section.ParentID == nil {
+			roots = append(roots, section)
+			continue
+		}
+		children[*section.ParentID] = append(children[*section.ParentID], section)
+	}
+
+	ordered := make([]Section, 0, len(sections))
+	for _, root := range roots {
+		ordered = append(ordered, root)
+		ordered = appendDescendants(ordered, root.ID, children)
+	}
+
+	// Sections whose parent is missing from this library cannot be reached
+	// by the walk; surface them instead of silently dropping them.
+	if len(ordered) < len(sections) {
+		emitted := idSet(ordered)
+		for _, section := range sections {
+			if !emitted[section.ID] {
+				ordered = append(ordered, section)
+			}
+		}
+	}
+	return ordered
+}
+
+func appendDescendants(into []Section, parentID int64, children map[int64][]Section) []Section {
+	for _, child := range children[parentID] {
+		into = append(into, child)
+		into = appendDescendants(into, child.ID, children)
+	}
+	return into
+}
+
+func idSet(sections []Section) map[int64]bool {
+	set := make(map[int64]bool, len(sections))
+	for _, section := range sections {
+		set[section.ID] = true
+	}
+	return set
+}
+
+// UpdateSection applies the non-nil fields to the section and refreshes
+// updated_at. Content changes recalculate token_estimate (design D6:
+// len(content)/4 as a deterministic approximation).
+func (db *DB) UpdateSection(ctx context.Context, id int64, fields SectionUpdate) error {
+	upd := newColumnUpdate()
+	upd.add("updated_at", formatTime(time.Now().UTC()))
+	if fields.Title != nil {
+		upd.add("title", *fields.Title)
+	}
+	if fields.Breadcrumb != nil {
+		upd.add("breadcrumb", *fields.Breadcrumb)
+	}
+	if fields.HeadingLevel != nil {
+		upd.add("heading_level", *fields.HeadingLevel)
+	}
+	if fields.Content != nil {
+		upd.add("content", *fields.Content)
+		upd.add("token_estimate", tokenEstimate(*fields.Content))
+	}
+
+	query := `UPDATE sections SET ` + upd.sql() + ` WHERE id = ?`
+	result, err := db.ExecContext(ctx, query, append(upd.args, id)...)
+	if err != nil {
+		return fmt.Errorf("update section %d: %w", id, err)
+	}
+	return requireRowsAffected(result, "section", id)
+}
+
+// tokenEstimate approximates context-window tokens by content byte count
+// (parser contract in design D6).
+func tokenEstimate(content string) int {
+	return len(content) / 4
+}
+
+// MoveSection swaps the section one slot up or down among its siblings and
+// normalizes sibling sort_order values to a unique 0..n-1 sequence. A section
+// already at the edge stays put.
+func (db *DB) MoveSection(ctx context.Context, id int64, direction string) error {
+	if direction != DirectionUp && direction != DirectionDown {
+		return fmt.Errorf("invalid move direction %q: must be %q or %q", direction, DirectionUp, DirectionDown)
+	}
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		return moveSectionTx(ctx, tx, id, direction)
+	})
+}
+
+func moveSectionTx(ctx context.Context, tx *sql.Tx, id int64, direction string) error {
+	sec, err := fetchSection(tx, ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notFound("section", id)
+	}
+	if err != nil {
+		return fmt.Errorf("load section %d: %w", id, err)
+	}
+
+	siblings, err := fetchSectionSiblings(ctx, tx, sec.LibraryID, sec.ParentID)
+	if err != nil {
+		return err
+	}
+	if len(siblings) < 2 {
+		return nil
+	}
+
+	index := -1
+	for i, sibling := range siblings {
+		if sibling.id == id {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return fmt.Errorf("move section %d: not found among its %d siblings", id, len(siblings))
+	}
+
+	target := index
+	if direction == DirectionUp {
+		target--
+	} else {
+		target++
+	}
+	if target < 0 || target >= len(siblings) {
+		return nil
+	}
+
+	movedTarget := siblings[index]
+	reordered := insertAt(removeAt(siblings, index), movedTarget, target)
+	return renumberSections(ctx, tx, reordered)
+}
+
+func renumberSections(ctx context.Context, tx *sql.Tx, siblings []sectionSibling) error {
+	for position, sibling := range siblings {
+		if sibling.order == position {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sections SET sort_order = ?, updated_at = ? WHERE id = ?`,
+			position, formatTime(time.Now().UTC()), sibling.id,
+		); err != nil {
+			return fmt.Errorf("renumber section %d: %w", sibling.id, err)
+		}
+	}
+	return nil
+}
+
+type sectionSibling struct {
+	id    int64
+	order int
+}
+
+func scanSectionSibling(row rowScanner) (sectionSibling, error) {
+	var sibling sectionSibling
+	if err := row.Scan(&sibling.id, &sibling.order); err != nil {
+		return sectionSibling{}, err
+	}
+	return sibling, nil
+}
+
+func fetchSectionSiblings(ctx context.Context, q queryer, libraryID string, parentID *int64) ([]sectionSibling, error) {
+	base := `SELECT id, sort_order FROM sections WHERE library_id = ?`
+	if parentID == nil {
+		base += ` AND parent_id IS NULL`
+	} else {
+		base += ` AND parent_id = ?`
+	}
+	base += ` ORDER BY sort_order, id`
+
+	args := []any{libraryID}
+	if parentID != nil {
+		args = append(args, *parentID)
+	}
+
+	rows, err := q.QueryContext(ctx, base, args...)
+	if err != nil {
+		return nil, fmt.Errorf("load sibling sections of library %q: %w", libraryID, err)
+	}
+	siblings, err := collectRows(rows, scanSectionSibling)
+	if err != nil {
+		return nil, fmt.Errorf("load sibling sections of library %q: %w", libraryID, err)
+	}
+	return siblings, nil
+}
+
+// ReparentSection moves a section under a new parent (nil makes it a root).
+// The new parent must exist, live in the same library, and must not be a
+// descendant of the moved section. Among the new siblings the section becomes
+// the last child and sibling positions are renumbered.
+func (db *DB) ReparentSection(ctx context.Context, id int64, newParentID *int64) error {
+	return db.WriteTx(ctx, func(tx *sql.Tx) error {
+		return reparentSectionTx(ctx, tx, id, newParentID)
+	})
+}
+
+func reparentSectionTx(ctx context.Context, tx *sql.Tx, id int64, newParentID *int64) error {
+	sec, err := fetchSection(tx, ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notFound("section", id)
+	}
+	if err != nil {
+		return fmt.Errorf("load section %d: %w", id, err)
+	}
+	if sameParent(sec.ParentID, newParentID) {
+		return nil
+	}
+
+	var parent Section
+	if newParentID != nil {
+		parent, err = fetchSection(tx, ctx, *newParentID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFound("parent section", *newParentID)
+		}
+		if err != nil {
+			return fmt.Errorf("load parent section %d: %w", *newParentID, err)
+		}
+		if parent.LibraryID != sec.LibraryID {
+			return fmt.Errorf(
+				"reparent section %d: parent belongs to library %q, section to %q",
+				id, parent.LibraryID, sec.LibraryID,
+			)
+		}
+		if isDescendantOf(tx, ctx, id, parent) {
+			return fmt.Errorf("reparent section %d under %d: cannot move a section under its own descendant", id, *newParentID)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE sections SET parent_id = ?, updated_at = ? WHERE id = ?`,
+		newParentID, formatTime(time.Now().UTC()), id,
+	); err != nil {
+		return fmt.Errorf("reparent section %d: %w", id, err)
+	}
+
+	if newParentID != nil {
+		return appendAsLastChild(ctx, tx, sec, *newParentID)
+	}
+	return nil
+}
+
+// sameParent reports whether the section already sits under the requested
+// parent (nil on both sides counts as equal).
+func sameParent(current, requested *int64) bool {
+	if current == nil || requested == nil {
+		return current == nil && requested == nil
+	}
+	return *current == *requested
+}
+
+// isDescendantOf walks the parent chain of candidate upward; it also rejects
+// the degenerate section == candidate case.
+func isDescendantOf(tx *sql.Tx, ctx context.Context, sectionID int64, candidate Section) bool {
+	for ancestor := candidate; ; {
+		if ancestor.ID == sectionID {
+			return true
+		}
+		if ancestor.ParentID == nil {
+			return false
+		}
+		fetched, err := fetchSection(tx, ctx, *ancestor.ParentID)
+		if err != nil {
+			// Broken chains (should not happen: FK + delete cascade) are
+			// treated as non-descendant; the FK update will still fail loudly
+			// if anything else is wrong.
+			return false
+		}
+		ancestor = fetched
+	}
+}
+
+// appendAsLastChild renews the moved section's siblings: the fetched children
+// already include the moved row (the re-parent write just landed), so it is
+// removed and re-appended at the tail, then everything is renumbered into a
+// unique 0..n-1 sequence.
+func appendAsLastChild(ctx context.Context, tx *sql.Tx, sec Section, newParentID int64) error {
+	children, err := fetchSectionSiblings(ctx, tx, sec.LibraryID, &newParentID)
+	if err != nil {
+		return err
+	}
+
+	withoutMoved := make([]sectionSibling, 0, len(children))
+	for _, child := range children {
+		if child.id != sec.ID {
+			withoutMoved = append(withoutMoved, child)
+		}
+	}
+	renumbered := append(withoutMoved, sectionSibling{id: sec.ID, order: sec.SortOrder})
+	return renumberSections(ctx, tx, renumbered)
+}
+
+// SetSectionActive enables or disables the section.
+func (db *DB) SetSectionActive(ctx context.Context, id int64, active bool) error {
+	result, err := db.ExecContext(ctx,
+		`UPDATE sections SET is_active = ?, updated_at = ? WHERE id = ?`,
+		boolToInt(active), formatTime(time.Now().UTC()), id,
+	)
+	if err != nil {
+		return fmt.Errorf("set active on section %d: %w", id, err)
+	}
+	return requireRowsAffected(result, "section", id)
+}
+
+// DeleteSection removes the section; all descendant sections (and their FTS
+// entries) disappear through the foreign-key cascade.
+func (db *DB) DeleteSection(ctx context.Context, id int64) error {
+	result, err := db.ExecContext(ctx, deleteSectionSQL, id)
+	if err != nil {
+		return fmt.Errorf("delete section %d: %w", id, err)
+	}
+	return requireRowsAffected(result, "section", id)
+}

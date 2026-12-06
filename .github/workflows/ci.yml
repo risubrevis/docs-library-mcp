@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go backend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: CGO_ENABLED=0 go build ./...
+
+      - name: FTS5 bm25() smoke test
+        # Guard against a driver build without FTS5 (design D2/D5); the full
+        # test run below executes it again under the race detector.
+        run: go test ./internal/storage -run TestFTS5BM25Availability -v
+
+      - name: Test with race detector and coverage
+        run: go test ./... -race -coverprofile=coverage.out
+
+      - name: Enforce coverage thresholds
+        run: bash .github/scripts/check-coverage.sh coverage.out
+
+      - name: Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: warn
+
+  frontend:
+    name: Vue SPA frontend
+    runs-on: ubuntu-latest
+    # Frontend arrives in the web UI milestone (M5); meanwhile `web/` is empty,
+    # so every step below is skipped until `web/package.json` exists. When the
+    # frontend lands, add `npx vitest run` (design: CI Test Pipeline).
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts'
+          # npm caching requires a lockfile; enable `cache: npm` together with
+          # `web/package-lock.json` when the frontend lands.
+
+      - name: Detect frontend
+        id: frontend
+        run: |
+          if [[ -f web/package.json ]]; then
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'exists=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.frontend.outputs.exists == 'true'
+        working-directory: web
+        run: npm ci
+
+      - name: Lint
+        if: steps.frontend.outputs.exists == 'true'
+        working-directory: web
+        run: npm run lint --if-present
+
+      - name: Build
+        if: steps.frontend.outputs.exists == 'true'
+        working-directory: web
+        run: npm run build --if-present

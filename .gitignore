@@ -3,7 +3,7 @@
 *.dll
 *.so
 *.dylib
-docs-library-mcp
+/docs-library-mcp
 /bin/
 
 # Go test/build artifacts
