@@ -205,3 +205,30 @@ The version command MUST print the build version, the commit the binary was buil
 #### Scenario: Build information is shown
 - **WHEN** the version command is run
 - **THEN** the build version, commit, and default XDG paths are printed
+
+### Requirement: upgrade command updates the binary in place
+The upgrade command MUST check for a newer release on GitHub, download the matching architecture binary, verify its SHA256, atomically replace the running binary, and optionally restart the local systemd service. It MUST accept --check to perform a check-only run and --restart to restart the service after a successful upgrade.
+
+#### Scenario: Already up to date
+- **WHEN** upgrade is run and the current version is not older than the latest release
+- **THEN** the command reports "already up to date" and exits zero without downloading
+
+#### Scenario: Upgrade installs newer version
+- **WHEN** upgrade is run and a newer release is available
+- **THEN** the binary is downloaded, checksum-verified, atomically replaced, and the new version is printed
+
+#### Scenario: Check-only flag
+- **WHEN** upgrade --check is run
+- **THEN** the command prints whether an update is available without downloading or modifying the binary
+
+#### Scenario: Restart flag restarts the service
+- **WHEN** upgrade --restart is run and the upgrade succeeds and a systemd service is active
+- **THEN** the service is restarted and the restart status is reported
+
+#### Scenario: Restart flag with no active service
+- **WHEN** upgrade --restart is run and no systemd service is active
+- **THEN** the binary is replaced and the command notes that no service was found to restart
+
+#### Scenario: Checksum failure aborts safely
+- **WHEN** the downloaded checksum does not match the binary
+- **THEN** the current binary is left unchanged and the command exits non-zero with a clear error

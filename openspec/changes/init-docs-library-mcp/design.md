@@ -257,6 +257,19 @@ Summary of the decisions, detailed in the subsections:
 
 **Consequences.** The tokenizer change (D5) and any future index-shape change are migrations, not reinstalls; `export` remains a portable escape hatch regardless (Markdown format is the durable export contract).
 
+### D14 — Self-update via upgrade command
+
+**Decision.** The CLI includes an `upgrade` command that checks GitHub Releases for a newer version, downloads the matching architecture binary, verifies its SHA256 against `checksums.txt`, and atomically replaces the running binary via write-to-temp + `os.Rename`. The `--check` flag performs a dry run; `--restart` restarts the local systemd service (user or system level, auto-detected) after a successful upgrade.
+
+**Rationale.** `install.sh` handles first installation, `uninstall.sh` handles removal; `upgrade` closes the lifecycle by letting an existing binary update itself without requiring the user to re-run the curl one-liner. Atomic rename avoids a broken binary if the download or checksum fails mid-write; the temp file is cleaned up on failure.
+
+**Alternatives considered.**
+- *Package manager (apt, dnf, brew)* — rejected: adds external dependencies and platform-specific packaging; the binary is already self-contained.
+- *In-place overwrite without temp* — rejected: Linux does not allow overwriting a running binary; even if it did, a partial write would leave a corrupt executable.
+- *Download to a separate path and instruct the user to swap manually* — rejected: the whole point is one-command self-update.
+
+**Consequences.** The upgrade command reuses the same GitHub Releases API and checksum logic as `install.sh`; the architecture detection (`uname -m`) is shared. The command knows its own path via `os.Executable` and its own version via the ldflags-stamped `version` variable. Service restart uses `systemctl --user` or `systemctl` depending on which unit file is found.
+
 ## Risks / Trade-offs
 
 - **[Risk] `modernc.org/sqlite` FTS5/performance gaps vs. the C library (subtler query-plan differences, slower writes).]** → Mitigation: pin the driver version; CI smoke test proving FTS5+`bm25()` works; performance sanity check (import a multi-MB doc, search latency budget) as a milestone exit criterion; documented escape hatch to `mattn/go-sqlite3` + CGO in the release pipeline if a hard blocker appears.

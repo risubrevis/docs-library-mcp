@@ -145,3 +145,30 @@ The repository MUST provide a CI workflow that runs on every push and pull reque
 #### Scenario: Release workflow runs tests before publishing
 - **WHEN** a version tag is pushed
 - **THEN** the release workflow runs the full test suite before cross-compilation and release publication, and aborts on any test failure
+
+### Requirement: Self-update via upgrade command
+The CLI MUST provide an upgrade command that checks for a newer release on GitHub, downloads the matching binary for the current architecture, verifies its SHA256 checksum, atomically replaces the running binary, and optionally restarts the local systemd service. The command MUST refuse to overwrite the current binary if the checksum does not match or the download is interrupted.
+
+#### Scenario: No newer release available
+- **WHEN** upgrade is run and the current version equals or exceeds the latest GitHub release
+- **THEN** the command reports that the binary is already up to date and exits zero without downloading anything
+
+#### Scenario: Newer release downloaded and installed
+- **WHEN** upgrade is run and a newer release exists
+- **THEN** the matching architecture binary and checksums.txt are downloaded, the SHA256 is verified, the current binary is atomically replaced, and the new version is reported
+
+#### Scenario: Check-only mode
+- **WHEN** upgrade --check is run
+- **THEN** the command reports whether a newer release is available, comparing the current build version against the latest GitHub release, without downloading or modifying anything
+
+#### Scenario: Checksum mismatch aborts the upgrade
+- **WHEN** the downloaded binary's SHA256 does not match the value in checksums.txt
+- **THEN** the upgrade is aborted, the current binary is left unchanged, and an error is reported
+
+#### Scenario: Service restart after upgrade
+- **WHEN** upgrade --restart is run and a systemd service is active for the application
+- **THEN** the service is restarted after the binary is replaced, and the restart is reported
+
+#### Scenario: Restart skipped when no service is running
+- **WHEN** upgrade --restart is run and no systemd service is active for the application
+- **THEN** the binary is replaced and the command notes that no service was found to restart

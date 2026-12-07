@@ -17,7 +17,7 @@ This is a greenfield project. Everything is new:
 - **CLI** built on `cobra` with exhaustive `--help` at every level: `serve`, `stdio`, `verify`, `import`, `export`, `lib`, `section`, `version` — designed for both humans and AI agents that discover commands through `--help`.
 - **REST API** at `/api/*` powering the SPA: library CRUD, section CRUD, bulk import/verify, search playground.
 - **Embedded SPA** at `/` (Vue 3 Composition API + Tailwind CSS v4) with Lucide icon set (no emoji), app-like UX, drag-and-drop ordering, markdown live-preview, search sandbox.
-- **Linux distribution**: XDG Base Directory compliance, user-level systemd unit by default, `install.sh` / `uninstall.sh` scripts, GitHub Actions release pipeline building `linux-amd64` and `linux-arm64` (optionally Darwin) binaries with SHA256 checksums.
+- **Linux distribution**: XDG Base Directory compliance, user-level systemd unit by default, `install.sh` / `uninstall.sh` scripts, self-update via `upgrade` command, GitHub Actions release pipeline building `linux-amd64` and `linux-arm64` (optionally Darwin) binaries with SHA256 checksums.
 
 ## Capabilities
 
@@ -26,9 +26,9 @@ This is a greenfield project. Everything is new:
 - `storage-and-search`: SQLite + FTS5 schema, section hierarchy, soft activation/deactivation, BM25 search scoped to active libraries and sections.
 - `markdown-ingestion`: single-file Markdown import/export format with YAML frontmatter, code-block-safe heading chunking, `verify` dry-run validation, and round-trip export.
 - `mcp-server`: Streamable HTTP MCP endpoint (`/mcp`) and stdio transport, `search_libraries` and `query_docs` tools with `max_chars` budgeting.
-- `cli-management`: full `cobra`-based CLI command tree with structured `--help`, JSON output flags, and AI-agent discoverability.
+- `cli-management`: full `cobra`-based CLI command tree with structured `--help`, JSON output flags, AI-agent discoverability, and self-update via `upgrade` command.
 - `web-ui-and-api`: REST API at `/api/*` and embedded Vue 3 + Tailwind CSS v4 SPA at `/` with Lucide icons, library/section management, bulk import, and search sandbox.
-- `distribution-and-ops`: XDG Base Directory layout, systemd user unit, `install.sh`/`uninstall.sh`, GitHub Actions cross-compile release workflow.
+- `distribution-and-ops`: XDG Base Directory layout, systemd user unit, `install.sh`/`uninstall.sh`, self-update via `upgrade` command, GitHub Actions cross-compile release workflow.
 
 ### Modified Capabilities
 
