@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useSearch } from './useSearch'
+import { normalizeLimit, normalizeMaxChars, useSearch } from './useSearch'
 import type { SearchResponse } from '@/api/types'
 
 const apiMock = vi.hoisted(() => ({
@@ -59,6 +59,33 @@ describe('useSearch', () => {
     expect(searchStore.response.value?.markdown).toBe('### Watchers\n')
     expect(searchStore.loading.value).toBe(false)
     expect(searchStore.error.value).toBeNull()
+  })
+
+  it('normalizes the limit like the server budget policy', () => {
+    expect(normalizeLimit(0)).toBe(5)
+    expect(normalizeLimit(-2)).toBe(5)
+    expect(normalizeLimit(Number.NaN)).toBe(5)
+    expect(normalizeLimit(3.9)).toBe(3)
+    expect(normalizeLimit(7)).toBe(7)
+    expect(normalizeLimit(25)).toBe(10)
+  })
+
+  it('normalizes max chars like the server budget policy', () => {
+    expect(normalizeMaxChars(0)).toBe(6000)
+    expect(normalizeMaxChars(-100)).toBe(6000)
+    expect(normalizeMaxChars(Number.NaN)).toBe(6000)
+    expect(normalizeMaxChars(1234.9)).toBe(1234)
+    expect(normalizeMaxChars(1200)).toBe(1200)
+  })
+
+  it('keeps budget inputs normalized through the setters', () => {
+    const searchStore = useSearch()
+
+    searchStore.setLimit(25)
+    expect(searchStore.limit.value).toBe(10)
+
+    searchStore.setMaxChars(0)
+    expect(searchStore.maxChars.value).toBe(6000)
   })
 
   it('keeps prior results and reports failures', async () => {

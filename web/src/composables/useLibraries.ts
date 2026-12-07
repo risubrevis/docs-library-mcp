@@ -36,7 +36,11 @@ export function useLibraries() {
 
   async function update(id: string, input: LibraryInput): Promise<Library | undefined> {
     const updated = await apiState.execute(() => api.updateLibrary(id, input))
-    return updated ?? undefined
+    if (updated === undefined) {
+      return undefined
+    }
+    replaceLibrary(updated)
+    return updated
   }
 
   async function remove(id: string): Promise<boolean> {
@@ -48,22 +52,49 @@ export function useLibraries() {
     return true
   }
 
-  async function toggleActive(id: string, isActive: boolean): Promise<void> {
+  async function toggleActive(id: string, isActive: boolean): Promise<boolean> {
     const updated = await apiState.execute(() =>
       api.toggleLibraryActive(id, isActive),
     )
-    if (updated !== undefined) {
-      replaceLibrary(updated)
+    if (updated === undefined) {
+      return false
     }
+    replaceLibrary(updated)
+    return true
   }
 
-  async function updateOrder(id: string, sortOrder: number): Promise<void> {
-    const updated = await apiState.execute(() =>
-      api.updateLibraryOrder(id, sortOrder),
-    )
-    if (updated !== undefined) {
-      replaceLibrary(updated)
+  // A reorder PUT sets a display position inside the server's full ordering,
+  // which also spans libraries hidden by the active view and may still carry
+  // unnormalized ties. Fetching the full ordering first turns the requested
+  // move into an exact position index for both views.
+  async function reorder(draggedId: string, anchorId: string | null): Promise<void> {
+    const visible = filteredLibraries.value
+    const dragged = visible.find((library) => library.id === draggedId)
+    if (dragged === undefined || visible.length < 2) {
+      return
     }
+    const full = await apiState.execute(() => api.listLibraries(true))
+    if (full === undefined) {
+      return
+    }
+    const target = resolveReorderTarget(full, visible, draggedId, anchorId)
+    if (target === null) {
+      return
+    }
+    const before = libraries.value
+    libraries.value = moveBefore(before, draggedId, target.anchorId)
+    const updated = await apiState.execute(() =>
+      api.updateLibraryOrder(draggedId, target.sortOrder),
+    )
+    if (updated === undefined) {
+      libraries.value = before
+      return
+    }
+    await refresh()
+  }
+
+  async function exportMarkdown(id: string): Promise<string | undefined> {
+    return apiState.execute(() => api.exportLibrary(id))
   }
 
   function replaceLibrary(library: Library): void {
@@ -84,8 +115,63 @@ export function useLibraries() {
     update,
     remove,
     toggleActive,
-    updateOrder,
+    reorder,
+    exportMarkdown,
   }
+}
+
+interface ReorderTarget {
+  anchorId: string | null
+  sortOrder: number
+}
+
+function resolveReorderTarget(
+  full: Library[],
+  visible: Library[],
+  draggedId: string,
+  anchorId: string | null,
+): ReorderTarget | null {
+  const withoutDragged = full.filter((library) => library.id !== draggedId)
+  if (withoutDragged.length === full.length) {
+    return null
+  }
+  if (anchorId === null) {
+    const lastVisible = visible[visible.length - 1]
+    if (lastVisible === undefined) {
+      return null
+    }
+    const lastVisibleIndex = withoutDragged.findIndex(
+      (library) => library.id === lastVisible.id,
+    )
+    if (lastVisibleIndex < 0) {
+      return null
+    }
+    return { anchorId: null, sortOrder: lastVisibleIndex + 1 }
+  }
+  const anchorIndex = withoutDragged.findIndex((library) => library.id === anchorId)
+  if (anchorIndex < 0) {
+    return null
+  }
+  return { anchorId, sortOrder: anchorIndex }
+}
+
+function moveBefore(
+  libraries: Library[],
+  draggedId: string,
+  anchorId: string | null,
+): Library[] {
+  const dragged = libraries.find((library) => library.id === draggedId)
+  if (dragged === undefined) {
+    return libraries
+  }
+  const remaining = libraries.filter((library) => library.id !== draggedId)
+  const anchorIndex = anchorId === null
+    ? remaining.length
+    : remaining.findIndex((library) => library.id === anchorId)
+  if (anchorIndex < 0) {
+    return [...remaining, dragged]
+  }
+  return [...remaining.slice(0, anchorIndex), dragged, ...remaining.slice(anchorIndex)]
 }
 
 function matchesFilter(library: Library, filter: string): boolean {
@@ -94,6 +180,7 @@ function matchesFilter(library: Library, filter: string): boolean {
     return true
   }
   return (
+    library.id.toLowerCase().includes(needle) ||
     library.name.toLowerCase().includes(needle) ||
     library.description.toLowerCase().includes(needle) ||
     library.version.toLowerCase().includes(needle) ||
