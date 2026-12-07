@@ -1,0 +1,154 @@
+# Release pipeline: full test suite, then cross-compiled static binaries,
+# then a GitHub Release with the binaries and their checksums.
+#
+# Triggered by v* tags; workflow_dispatch runs the same pipeline as a build
+# dry run (every job runs, only the publish step is skipped).
+#
+# Layout:
+#   test    — runs once: SPA build, asset gates, vet, race tests, coverage
+#   build   — cross-compiles a static binary per GOOS/GOARCH matrix entry
+#   release — one checksums.txt for all variants + GitHub Release assets
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Full test suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Lint
+        working-directory: web
+        run: npm run lint
+
+      - name: Test SPA
+        working-directory: web
+        run: npx vitest run
+
+      - name: Build SPA
+        # Every Go step below compiles //go:embed all:dist, so the real SPA
+        # bundle must exist before vet and tests run.
+        working-directory: web
+        run: npm run build
+
+      - name: Enforce emoji ban
+        run: bash .github/scripts/check-no-emoji.sh
+
+      - name: Enforce offline assets
+        run: bash .github/scripts/check-offline-assets.sh
+
+      - name: Upload built SPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector and coverage
+        run: go test ./... -race -coverprofile=coverage.out
+
+      - name: Enforce coverage thresholds
+        run: bash .github/scripts/check-coverage.sh coverage.out
+
+  build:
+    name: Cross-compile binaries
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download built SPA
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Build binary
+        # GITHUB_REF_NAME is the pushed tag (vX.Y.Z) on tag pushes; a manual
+        # dispatch stamps the branch name instead. CGO_ENABLED=0 keeps the
+        # binaries statically linkable on any Linux box.
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: >-
+          go build
+          -ldflags "-X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA}"
+          -o docs-library-mcp-${{ matrix.goos }}-${{ matrix.goarch }}
+          ./cmd/docs-library-mcp
+
+      - name: Upload built binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-library-mcp-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: docs-library-mcp-${{ matrix.goos }}-${{ matrix.goarch }}
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    # The only job that writes: creating the GitHub Release and its assets.
+    permissions:
+      contents: write
+    steps:
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: docs-library-mcp-*
+          merge-multiple: true
+          path: .
+
+      - name: Generate checksums
+        # The glob covers every matrix variant, so adding an architecture
+        # needs no edit here.
+        run: sha256sum docs-library-mcp-* > checksums.txt
+
+      - name: Create GitHub release
+        # Tag pushes only; workflow_dispatch is a build dry run.
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            docs-library-mcp-*
+            checksums.txt

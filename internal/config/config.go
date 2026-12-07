@@ -19,6 +19,12 @@ const (
 	configFileName = "config.yaml"
 	defaultAddr    = "127.0.0.1:8765"
 	dirPerm        = 0o750
+
+	// Environment variables that override the config file, letting
+	// deployments (containers, systemd units, CI piped commands) adapt the
+	// layout per invocation without touching the file.
+	envAddrVar = "DOCS_LIBRARY_MCP_ADDR"
+	envDBVar   = "DOCS_LIBRARY_MCP_DB"
 )
 
 // Config holds the resolved on-disk layout and server settings for one run.
@@ -40,14 +46,28 @@ func Default() Config {
 	}
 }
 
-// Load resolves the XDG layout, creates the application directories on first
-// run, and applies config-file overrides when the file exists. The config
-// file is optional and YAML-keyed; a missing file leaves the defaults intact.
+// Load resolves the on-disk layout and server settings in precedence order:
+// built-in defaults, then optional config.yaml overrides, then the
+// DOCS_LIBRARY_MCP_* environment variables. CLI flags are applied on top by
+// the commands themselves, so a flag always wins over everything resolved
+// here. The config file is optional and YAML-keyed; a missing file leaves
+// the defaults intact.
 func Load() (Config, error) {
 	cfg := Default()
+	cfg, err := applyConfigFile(cfg)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg = applyEnvOverrides(cfg)
 	if err := createDirectories(cfg); err != nil {
 		return Config{}, err
 	}
+	return cfg, nil
+}
+
+// applyConfigFile overrides the resolved defaults with the optional YAML
+// config file, whose snake_case keys mirror the documented schema.
+func applyConfigFile(cfg Config) (Config, error) {
 	raw, err := readOptionalFile(cfg.ConfigPath)
 	if err != nil {
 		return Config{}, err
@@ -59,6 +79,19 @@ func Load() (Config, error) {
 		}
 	}
 	return overrides.apply(cfg), nil
+}
+
+// applyEnvOverrides overlays the DOCS_LIBRARY_MCP_* variables on top of the
+// config file so the process environment wins. An empty value counts as
+// unset, matching the XDG convention used for the root directories.
+func applyEnvOverrides(cfg Config) Config {
+	if addr := os.Getenv(envAddrVar); addr != "" {
+		cfg.Addr = addr
+	}
+	if dbPath := os.Getenv(envDBVar); dbPath != "" {
+		cfg.DBPath = dbPath
+	}
+	return cfg
 }
 
 // configOverrides mirrors the optional YAML config file; empty keys leave the
@@ -78,8 +111,9 @@ func (o configOverrides) apply(cfg Config) Config {
 	return cfg
 }
 
-// createDirectories materialises the XDG application directories on first run
-// so a cold machine needs no manual setup.
+// createDirectories materialises the application directories of the fully
+// resolved configuration on first run so a cold machine needs no manual
+// setup, including the custom directories that overrides point at.
 func createDirectories(cfg Config) error {
 	dirs := []string{
 		filepath.Dir(cfg.DBPath),

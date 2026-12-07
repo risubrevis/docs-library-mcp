@@ -28,7 +28,7 @@ internal/parser/        # Markdown parser (code-block-safe chunking)
 internal/mcp/           # MCP server (Streamable HTTP + stdio)
 internal/api/           # REST API handlers (/api/*)
 internal/cli/           # Cobra command tree
-internal/config/        # XDG config loading
+internal/config/       # XDG paths, config.yaml + env override resolution
 web/                    # Vue 3 SPA source
 web/dist/               # Built SPA (embedded via go:embed)
 ```
@@ -40,6 +40,12 @@ web/dist/               # Built SPA (embedded via go:embed)
 - **App-like UI:** The SPA must feel like a native app, not a website. Use Lucide icons, not emoji.
 - **XDG-compliant:** Respect `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` with correct defaults.
 - **AI-agent friendly CLI:** Every command and subcommand has exhaustive `--help`. Agents discover commands via `--help`.
+
+## Configuration & Runtime State
+
+- **Precedence:** CLI flags > `DOCS_LIBRARY_MCP_*` environment variables (`DOCS_LIBRARY_MCP_ADDR`, `DOCS_LIBRARY_MCP_DB`) > `config.yaml` (snake_case keys: `addr`, `db_path`) > built-in XDG defaults. `internal/config.Load()` resolves everything up to the environment; CLI commands apply their flags on top of its result.
+- **Runtime state:** `serve` writes request logs to `<XDG_STATE_HOME>/docs-library-mcp/server.log` (append-only, mode 0600); application directories materialise with mode 0750 on first use.
+- **Self-update:** the `upgrade` command pulls the latest GitHub Release (architecture-matched binary, SHA256-verified, atomically replaced). It is the only intentional network use in the project.
 
 ## OpenSpec Workflow
 
