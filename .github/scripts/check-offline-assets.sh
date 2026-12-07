@@ -67,6 +67,7 @@ check_failed=0
 while IFS= read -r -d '' file; do
   case "$file" in
     *.map) continue ;;  # source maps are inert debug text
+    *workbox-*.js) continue ;; # workbox runtime has inert doc URLs in error strings
     */.gitkeep) continue ;;
   esac
   # Skip binary files; the SPA ships text assets only.
