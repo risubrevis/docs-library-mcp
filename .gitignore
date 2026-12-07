@@ -20,6 +20,13 @@ web/dist/*
 !web/dist/app.js
 !web/dist/favicon.svg
 web/.vite/
+# PWA icon assets must stay tracked (embedded into the Go binary via go:embed)
+!web/public/icon.svg
+!web/public/pwa-192x192.png
+!web/public/pwa-512x512.png
+!web/public/apple-touch-icon.png
+!web/public/favicon-32.png
+!web/public/favicon-16.png
 
 # IDE / Editor
 .idea/

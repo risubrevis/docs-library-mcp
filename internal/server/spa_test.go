@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +25,18 @@ func newTestSPAHandler() spaHandler {
 		"data/config.json":         &fstest.MapFile{Data: []byte("{}")},
 		"favicon.ico":              &fstest.MapFile{Data: []byte{0x00, 0x00, 0x01, 0x00}},
 		"robots.txt":               &fstest.MapFile{Data: []byte("User-agent: *\n")},
+		// PWA entry files as the frontend build emits them: stable root names,
+		// no content hashing. Both manifest and service worker spellings are
+		// exercised so the policy cannot depend on one emitter's convention.
+		"manifest.webmanifest":        &fstest.MapFile{Data: []byte(`{"name":"docs-library-mcp"}`)},
+		"manifest.json":               &fstest.MapFile{Data: []byte(`{"name":"docs-library-mcp-renamed"}`)},
+		"sw.js":                       &fstest.MapFile{Data: []byte("// offline cache")},
+		"service-worker.js":           &fstest.MapFile{Data: []byte("// offline cache alias")},
+		"registerSW.js":               &fstest.MapFile{Data: []byte("import{registerSW}from'virtual:pwa-register'")},
+		"pwa-192x192.png":             &fstest.MapFile{Data: []byte{0x89, 'P', 'N', 'G'}},
+		"pwa-512x512.png":             &fstest.MapFile{Data: []byte{0x89, 'P', 'N', 'G', 0x0d}},
+		"icon.svg":                    &fstest.MapFile{Data: []byte("<svg/>")},
+		"assets/manifest-a1b2c3.json": &fstest.MapFile{Data: []byte(`{"chunk":true}`)},
 	}
 	return spaHandler{assets: assets, index: mustReadIndex(assets)}
 }
@@ -55,6 +69,60 @@ func TestAssetsServedWithDeclaredMimeTypes(t *testing.T) {
 			wantCache := "public, max-age=31536000, immutable"
 			if got := recorder.Header().Get("Cache-Control"); got != wantCache {
 				t.Errorf("cache control = %q, want %q", got, wantCache)
+			}
+		})
+	}
+}
+
+// PWA files ride on stable, un-hashed names, so their serving contract differs
+// from fingerprinted build output: the manifest and the service worker must
+// revalidate, and the service worker must additionally advertise the root
+// scope. Byte equality against the fixture pins that these paths are served as
+// real files, never through the history-mode index fallback.
+func TestPWAFilesServeWithPWAPolicy(t *testing.T) {
+	handler := newTestSPAHandler()
+	const immutable = "public, max-age=31536000, immutable"
+	cases := []struct {
+		path          string
+		contentType   string
+		cacheControl  string
+		workerAllowed string
+	}{
+		{"/manifest.webmanifest", "application/manifest+json", "no-cache", ""},
+		{"/manifest.json", "application/manifest+json", "no-cache", ""},
+		{"/sw.js", "text/javascript; charset=utf-8", "no-cache", "/"},
+		{"/service-worker.js", "text/javascript; charset=utf-8", "no-cache", "/"},
+		{"/registerSW.js", "text/javascript; charset=utf-8", immutable, ""},
+		{"/pwa-192x192.png", "image/png", immutable, ""},
+		{"/pwa-512x512.png", "image/png", immutable, ""},
+		{"/icon.svg", "image/svg+xml", immutable, ""},
+		// The manifest role attaches to the root file name: a hashed manifest
+		// copy under assets/ is ordinary JSON output.
+		{"/assets/manifest-a1b2c3.json", "application/json", immutable, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+			}
+			if got := recorder.Header().Get("Content-Type"); got != tc.contentType {
+				t.Errorf("content type = %q, want %q", got, tc.contentType)
+			}
+			if got := recorder.Header().Get("Cache-Control"); got != tc.cacheControl {
+				t.Errorf("cache control = %q, want %q", got, tc.cacheControl)
+			}
+			if got := recorder.Header().Get("Service-Worker-Allowed"); got != tc.workerAllowed {
+				t.Errorf("service worker allowed = %q, want %q", got, tc.workerAllowed)
+			}
+			want, err := fs.ReadFile(handler.assets, strings.TrimPrefix(tc.path, "/"))
+			if err != nil {
+				t.Fatalf("fixture asset %q unreadable: %v", tc.path, err)
+			}
+			if !bytes.Equal(recorder.Body.Bytes(), want) {
+				t.Errorf("served body differs from the fixture asset (index fallback?):\n%s", recorder.Body.String())
 			}
 		})
 	}

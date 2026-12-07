@@ -74,13 +74,13 @@ func TestSmokeIndexServesEmbeddedPlaceholder(t *testing.T) {
 	}
 }
 
-// Assets must carry their declared MIME type and the immutable cache
-// policy. The Vite build produces hashed filenames, so the test
-// discovers assets dynamically from the embedded FS rather
-// than hardcoding placeholder names.
+// Assets must carry their declared MIME type and the per-asset cache policy:
+// immutable for fingerprinted build output, revalidating for the stably named
+// PWA entry files (manifest, service worker). The test discovers assets
+// dynamically from the embedded FS rather than hardcoding names, so new build
+// output is picked up automatically; the expectations mirror spa.go literally
+// so a drifted serving policy fails here instead of agreeing with itself.
 func TestSmokePlaceholderAssetsServeWithDeclaredTypes(t *testing.T) {
-	const assetCache = "public, max-age=31536000, immutable"
-
 	assets := smokeAssets(t)
 	checked := 0
 	err := fs.WalkDir(assets, ".", func(path string, d fs.DirEntry, err error) error {
@@ -88,7 +88,7 @@ func TestSmokePlaceholderAssetsServeWithDeclaredTypes(t *testing.T) {
 			return err
 		}
 		name := path
-		if d.IsDir() || strings.HasSuffix(name, ".gitkeep") || strings.HasSuffix(name, "index.html") {
+		if d.IsDir() || strings.HasSuffix(name, ".gitkeep") || name == indexAsset {
 			return nil
 		}
 
@@ -97,11 +97,19 @@ func TestSmokePlaceholderAssetsServeWithDeclaredTypes(t *testing.T) {
 			t.Errorf("asset %q: status = %d, want 200", name, recorder.Code)
 			return nil
 		}
-		assertCacheControl(t, recorder, assetCache)
+		assertCacheControl(t, recorder, expectedAssetCacheControl(name))
 
 		wantType := expectedAssetMIME(name)
 		if got := recorder.Header().Get("Content-Type"); got != wantType {
 			t.Errorf("asset %q: content type = %q, want %q", name, got, wantType)
+		}
+
+		wantAllowed := ""
+		if isServiceWorkerSmokeAsset(name) {
+			wantAllowed = "/"
+		}
+		if got := recorder.Header().Get("Service-Worker-Allowed"); got != wantAllowed {
+			t.Errorf("asset %q: service worker allowed = %q, want %q", name, got, wantAllowed)
 		}
 
 		want, rerr := fs.ReadFile(assets, name)
@@ -120,23 +128,126 @@ func TestSmokePlaceholderAssetsServeWithDeclaredTypes(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no non-index assets found in embedded dist; build may be empty")
 	}
-	if checked == 0 {
-		t.Fatal("no non-index assets found in embedded dist; build may be empty")
+}
+
+func isManifestSmokeAsset(name string) bool {
+	return name == "manifest.webmanifest" || name == "manifest.json"
+}
+
+func isServiceWorkerSmokeAsset(name string) bool {
+	return name == "sw.js" || name == "service-worker.js"
+}
+
+// expectedAssetCacheControl mirrors spa.go's assetCacheControl: fingerprinted
+// build output caches indefinitely, the stably named manifest and service
+// worker files must revalidate.
+func expectedAssetCacheControl(name string) string {
+	if isManifestSmokeAsset(name) || isServiceWorkerSmokeAsset(name) {
+		return "no-cache"
+	}
+	return "public, max-age=31536000, immutable"
+}
+
+// expectedAssetMIME mirrors spa.go's assetMimeTypes plus the manifest entries.
+// The manifest role is name-based (webmanifest extension, canonical
+// manifest.json file name) rather than a property of the .json extension.
+func expectedAssetMIME(name string) string {
+	switch {
+	case isManifestSmokeAsset(name):
+		return "application/manifest+json"
+	case strings.HasSuffix(name, ".css"):
+		return "text/css; charset=utf-8"
+	case strings.HasSuffix(name, ".gif"):
+		return "image/gif"
+	case strings.HasSuffix(name, ".ico"):
+		return "image/x-icon"
+	case strings.HasSuffix(name, ".jpeg"), strings.HasSuffix(name, ".jpg"):
+		return "image/jpeg"
+	case strings.HasSuffix(name, ".js"):
+		return "text/javascript; charset=utf-8"
+	case strings.HasSuffix(name, ".json"):
+		return "application/json"
+	case strings.HasSuffix(name, ".map"):
+		return "application/json"
+	case strings.HasSuffix(name, ".mjs"):
+		return "text/javascript; charset=utf-8"
+	case strings.HasSuffix(name, ".png"):
+		return "image/png"
+	case strings.HasSuffix(name, ".svg"):
+		return "image/svg+xml"
+	case strings.HasSuffix(name, ".txt"):
+		return "text/plain; charset=utf-8"
+	case strings.HasSuffix(name, ".webmanifest"):
+		return "application/manifest+json"
+	case strings.HasSuffix(name, ".webp"):
+		return "image/webp"
+	case strings.HasSuffix(name, ".woff"):
+		return "font/woff"
+	case strings.HasSuffix(name, ".woff2"):
+		return "font/woff2"
+	default:
+		return "application/octet-stream"
 	}
 }
 
-func expectedAssetMIME(name string) string {
-	switch {
-	case strings.HasSuffix(name, ".css"):
-		return "text/css; charset=utf-8"
-	case strings.HasSuffix(name, ".js"):
-		return "text/javascript; charset=utf-8"
-	case strings.HasSuffix(name, ".svg"):
-		return "image/svg+xml"
-	case strings.HasSuffix(name, ".json"):
-		return "application/json; charset=utf-8"
-	default:
-		return "application/octet-stream"
+// pwaSmokeFiles enumerates the un-hashed PWA files the frontend build emits
+// into the dist root: vite-plugin-pwa output plus the web/public icons copied
+// verbatim. Unlike fingerprinted build output these names are stable across
+// releases, so they carry their own serving contract (see TestPWAFilesServeWithPWAPolicy
+// for the handler-level fixture). workbox-*.js chunks are fingerprinted and
+// therefore covered by the generic asset walk above.
+var pwaSmokeFiles = []struct {
+	name          string
+	contentType   string
+	cacheControl  string
+	workerAllowed string
+}{
+	{"manifest.webmanifest", "application/manifest+json", "no-cache", ""},
+	{"sw.js", "text/javascript; charset=utf-8", "no-cache", "/"},
+	{"registerSW.js", "text/javascript; charset=utf-8", "public, max-age=31536000, immutable", ""},
+	{"pwa-192x192.png", "image/png", "public, max-age=31536000, immutable", ""},
+	{"pwa-512x512.png", "image/png", "public, max-age=31536000, immutable", ""},
+	{"icon.svg", "image/svg+xml", "public, max-age=31536000, immutable", ""},
+	{"apple-touch-icon.png", "image/png", "public, max-age=31536000, immutable", ""},
+	{"favicon-16.png", "image/png", "public, max-age=31536000, immutable", ""},
+	{"favicon-32.png", "image/png", "public, max-age=31536000, immutable", ""},
+}
+
+// PWA files are real dist files, not SPA routes: every emitted entry must come
+// back byte-identical to the embedded artifact with the PWA serving contract
+// applied — never through the history-mode index fallback. A placeholder dist
+// ships none of them, but once any exists the full set must be present, which
+// catches half-configured frontend builds.
+func TestSmokePWAFilesServeWithPWAPolicy(t *testing.T) {
+	assets := smokeAssets(t)
+
+	var missing []string
+	for _, file := range pwaSmokeFiles {
+		want, err := fs.ReadFile(assets, file.name)
+		if err != nil {
+			missing = append(missing, file.name)
+			continue
+		}
+
+		recorder := smokeGet(t, "/"+file.name)
+		if recorder.Code != http.StatusOK {
+			t.Errorf("PWA file %s: status = %d, want 200", file.name, recorder.Code)
+			continue
+		}
+		assertContentType(t, recorder, file.contentType)
+		assertCacheControl(t, recorder, file.cacheControl)
+		if got := recorder.Header().Get("Service-Worker-Allowed"); got != file.workerAllowed {
+			t.Errorf("PWA file %s: service worker allowed = %q, want %q", file.name, got, file.workerAllowed)
+		}
+		if !bytes.Equal(recorder.Body.Bytes(), want) {
+			t.Errorf("PWA file %s: served body differs from embedded bytes (index fallback?)", file.name)
+		}
+	}
+	if len(missing) == len(pwaSmokeFiles) {
+		t.Skip("embedded dist ships no PWA files; frontend build still a placeholder")
+	}
+	for _, name := range missing {
+		t.Errorf("PWA file %s missing from the embedded dist", name)
 	}
 }
 

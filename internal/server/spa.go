@@ -82,36 +82,86 @@ func (h spaHandler) serveIndex(w http.ResponseWriter) {
 	_, _ = w.Write(h.index)
 }
 
+// Asset cache policies. Vite fingerprints build output, so the bytes behind a
+// hashed asset name are fixed for the lifetime of the binary and may be
+// cached indefinitely. The PWA entry files (manifest, service worker) travel
+// under stable names while their bytes change between binaries: immutable
+// caching would pin stale bytes for a year, so they must revalidate instead.
+const (
+	assetCacheImmutable  = "public, max-age=31536000, immutable"
+	assetCacheRevalidate = "no-cache"
+)
+
+// The PWA entry files ride on the dist root, so exact-name matching keeps a
+// hashed copy under assets/ classified as ordinary build output.
+var manifestAssets = map[string]bool{
+	"manifest.json":        true,
+	"manifest.webmanifest": true,
+}
+
+// Offline-cache scripts answer to both conventions: vite-plugin-pwa emits
+// sw.js, hand-rolled setups commonly name the file service-worker.js.
+var serviceWorkerAssets = map[string]bool{
+	"service-worker.js": true,
+	"sw.js":             true,
+}
+
+func isManifestAsset(name string) bool { return manifestAssets[name] }
+
+func isServiceWorkerAsset(name string) bool { return serviceWorkerAssets[name] }
+
 func (h spaHandler) serveAsset(w http.ResponseWriter, name string, data []byte) {
 	w.Header().Set("Content-Type", assetContentType(name, data))
-	// Vite fingerprints asset names, so the bytes behind a given name are
-	// fixed for the lifetime of the binary and may be cached indefinitely.
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", assetCacheControl(name))
+	if isServiceWorkerAsset(name) {
+		// A service worker is only registrable for a scope its script path
+		// covers; advertising the root pins scope "/" for registering clients.
+		w.Header().Set("Service-Worker-Allowed", "/")
+	}
 	_, _ = w.Write(data)
+}
+
+// assetCacheControl decides the caching contract per asset class. Fingerprinted
+// build output is immutable for the binary's lifetime; the stably named PWA
+// entry files must always revalidate. The service worker additionally manages
+// its own cache updates, so a cached script copy would also delay update
+// detection.
+func assetCacheControl(name string) string {
+	if isManifestAsset(name) || isServiceWorkerAsset(name) {
+		return assetCacheRevalidate
+	}
+	return assetCacheImmutable
 }
 
 // assetMimeTypes avoids depending on mime.TypeByExtension, whose table comes
 // from the host system: serving must stay deterministic and fully offline.
 var assetMimeTypes = map[string]string{
-	".css":   "text/css; charset=utf-8",
-	".gif":   "image/gif",
-	".ico":   "image/x-icon",
-	".jpeg":  "image/jpeg",
-	".jpg":   "image/jpeg",
-	".js":    "text/javascript; charset=utf-8",
-	".json":  "application/json",
-	".map":   "application/json",
-	".mjs":   "text/javascript; charset=utf-8",
-	".png":   "image/png",
-	".svg":   "image/svg+xml",
-	".txt":   "text/plain; charset=utf-8",
-	".webp":  "image/webp",
-	".woff":  "font/woff",
-	".woff2": "font/woff2",
+	".css":         "text/css; charset=utf-8",
+	".gif":         "image/gif",
+	".ico":         "image/x-icon",
+	".jpeg":        "image/jpeg",
+	".jpg":         "image/jpeg",
+	".js":          "text/javascript; charset=utf-8",
+	".json":        "application/json",
+	".map":         "application/json",
+	".mjs":         "text/javascript; charset=utf-8",
+	".png":         "image/png",
+	".svg":         "image/svg+xml",
+	".txt":         "text/plain; charset=utf-8",
+	".webmanifest": "application/manifest+json",
+	".webp":        "image/webp",
+	".woff":        "font/woff",
+	".woff2":       "font/woff2",
 }
 
 func assetContentType(name string, data []byte) string {
 	extension := strings.ToLower(path.Ext(name))
+	if extension == ".json" && isManifestAsset(name) {
+		// A root file named manifest.json plays the web app manifest role; its
+		// plain .json extension would mislabel it and browsers refuse the
+		// installation prompt for anything but the manifest media type.
+		return "application/manifest+json"
+	}
 	if contentType, known := assetMimeTypes[extension]; known {
 		return contentType
 	}
