@@ -48,7 +48,7 @@ export default tseslint.config(
       },
     },
     rules: {
-      'docs-library-mcp/no-emoji': 'warn',
+      'docs-library-mcp/no-emoji': 'error',
       '@typescript-eslint/no-unused-vars': [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
