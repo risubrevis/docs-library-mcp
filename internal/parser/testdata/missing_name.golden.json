@@ -12,6 +12,7 @@
       "title": "Without name",
       "breadcrumb": "Without name",
       "heading_level": 1,
+      "depth": 1,
       "content": "This document lacks the required name field.",
       "token_estimate": 11,
       "sort_order": 0

@@ -1,0 +1,41 @@
+{
+  "library": {
+    "id": "skipped-levels",
+    "name": "Skipped Levels",
+    "version": "",
+    "description": "Heading levels jump in both directions; depth follows the tree",
+    "tags": [],
+    "active": true
+  },
+  "sections": [
+    {
+      "title": "Getting Started",
+      "breadcrumb": "Getting Started",
+      "heading_level": 1,
+      "depth": 1,
+      "content": "Depth one at the tree root.",
+      "token_estimate": 6,
+      "sort_order": 0
+    },
+    {
+      "title": "Deep Dive",
+      "breadcrumb": "Getting Started > Deep Dive",
+      "heading_level": 3,
+      "depth": 2,
+      "content": "A level-three heading nests directly under the root: actual depth two.",
+      "token_estimate": 17,
+      "sort_order": 1
+    },
+    {
+      "title": "Back To Shallow",
+      "breadcrumb": "Getting Started > Back To Shallow",
+      "heading_level": 2,
+      "depth": 2,
+      "content": "A level-two sibling after the jump; it also sits at depth two.",
+      "token_estimate": 15,
+      "sort_order": 2
+    }
+  ],
+  "errors": [],
+  "warnings": []
+}

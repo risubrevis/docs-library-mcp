@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/risubrevis/docs-library-mcp/internal/storage"
+	"modernc.org/sqlite"
 )
 
 // BM25 column weights, one per indexed column in table order (title,
@@ -20,19 +21,24 @@ const (
 	bm25ContentWeight    = 1.0
 )
 
-// searchSectionsSQL lists active-library, active-section matches ranked by
-// weighted BM25. FTS5 ranks matches with negative scores where more relevant
-// documents are more negative, so ascending order yields best-first.
-var searchSectionsSQL = fmt.Sprintf(`
-SELECT s.id, s.library_id, s.title, s.breadcrumb, s.content,
-       l.name AS library_name,
-       bm25(sections_fts, %g, %g, %g) AS score
+// searchSectionsFrom filters matches to active libraries and active sections
+// (D5 filters at query time). The ranked SELECT and the COUNT query share it
+// so TotalFound counts exactly the rows the unlimited SELECT would return.
+const searchSectionsFrom = `
 FROM sections_fts
 JOIN sections s ON s.id = sections_fts.section_id
 JOIN libraries l ON l.id = s.library_id
 WHERE sections_fts MATCH ?
   AND l.is_active = 1
-  AND s.is_active = 1`, bm25TitleWeight, bm25BreadcrumbWeight, bm25ContentWeight)
+  AND s.is_active = 1`
+
+// searchSectionsSelect is the ranked projection of a search row. FTS5 ranks
+// matches with negative scores where more relevant documents are more
+// negative, so ascending order yields best-first.
+var searchSectionsSelect = fmt.Sprintf(`SELECT s.id, s.library_id, s.title, s.breadcrumb, s.content,
+       l.name AS library_name,
+       bm25(sections_fts, %g, %g, %g) AS score`,
+	bm25TitleWeight, bm25BreadcrumbWeight, bm25ContentWeight)
 
 const searchSectionsLibraryFilter = " AND s.library_id = ?"
 
@@ -52,6 +58,33 @@ type SearchService struct {
 // NewSearchService builds a SearchService on top of the storage layer.
 func NewSearchService(db *storage.DB) *SearchService {
 	return &SearchService{db: db}
+}
+
+// searchFilter carries the user-supplied parts of a search execution and
+// assembles the SQL fragments and bind values shared by the ranked SELECT and
+// the COUNT query, so the two cannot drift apart.
+type searchFilter struct {
+	matchExpr string
+	libraryID string
+}
+
+// fromClause returns the shared FROM/WHERE fragment, narrowed to one library
+// when a library scope was requested.
+func (f searchFilter) fromClause() string {
+	if f.libraryID == "" {
+		return searchSectionsFrom
+	}
+	return searchSectionsFrom + searchSectionsLibraryFilter
+}
+
+// bindValues returns the bind parameters for the shared fragment followed by
+// any extra trailing parameters (the LIMIT of the ranked query).
+func (f searchFilter) bindValues(extra ...any) []any {
+	values := []any{f.matchExpr}
+	if f.libraryID != "" {
+		values = append(values, f.libraryID)
+	}
+	return append(values, extra...)
 }
 
 // Search resolves the query within the output budget and returns the packed
@@ -80,7 +113,13 @@ func (s *SearchService) SearchBudgeted(ctx context.Context, libraryID string, qu
 	limit := normalizeLimit(options.Limit)
 	maxChars := normalizeMaxChars(options.MaxChars)
 
-	results, err := s.querySections(ctx, libraryID, matchExpr, limit)
+	filter := searchFilter{matchExpr: matchExpr, libraryID: libraryID}
+	results, err := s.querySections(ctx, filter, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	totalFound, err := s.totalSections(ctx, filter, len(results), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +127,7 @@ func (s *SearchService) SearchBudgeted(ctx context.Context, libraryID string, qu
 	packed, truncated := packResults(results, maxChars)
 	return &BudgetResult{
 		Results:          packed,
-		TotalFound:       len(results),
+		TotalFound:       totalFound,
 		Truncated:        truncated,
 		RenderedMarkdown: RenderMarkdown(packed),
 	}, nil
@@ -115,19 +154,15 @@ func (s *SearchService) ensureLibrarySearchable(ctx context.Context, libraryID s
 
 // querySections runs the FTS5 MATCH query, optionally scoped to one library,
 // and caps rows at the normalized limit before budget packing happens.
-func (s *SearchService) querySections(ctx context.Context, libraryID string, matchExpr string, limit int) ([]SearchResult, error) {
-	query := searchSectionsSQL
-	args := []any{matchExpr}
-	if libraryID != "" {
-		query += searchSectionsLibraryFilter
-		args = append(args, libraryID)
-	}
-	query += searchSectionsTail
-	args = append(args, limit)
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
+// User-supplied MATCH strings can be rejected by FTS5's parser, so execution
+// failures are classified by newSearchQueryError instead of assuming the
+// server is at fault.
+func (s *SearchService) querySections(ctx context.Context, filter searchFilter, limit int) ([]SearchResult, error) {
+	rows, err := s.db.QueryContext(ctx,
+		searchSectionsSelect+filter.fromClause()+searchSectionsTail,
+		filter.bindValues(limit)...)
 	if err != nil {
-		return nil, NewStorageError("search", "run full-text search query", err)
+		return nil, newSearchQueryError(err, "run full-text search query")
 	}
 	defer rows.Close()
 
@@ -151,4 +186,102 @@ func (s *SearchService) querySections(ctx context.Context, libraryID string, mat
 		return nil, NewStorageError("search", "iterate search results", err)
 	}
 	return results, nil
+}
+
+// totalSections returns the exact number of active-library, active-section
+// matches for the filter. When the ranked query already returned fewer rows
+// than the limit its row count is the total and the extra COUNT query is
+// skipped; otherwise a LIMIT-free COUNT over the same filter supplies it, so
+// TotalFound stays truthful when the result list is capped.
+func (s *SearchService) totalSections(ctx context.Context, filter searchFilter, returned, limit int) (int, error) {
+	if returned < limit {
+		return returned, nil
+	}
+	countSQL := "SELECT COUNT(*)\n" + filter.fromClause()
+	var total int
+	if err := s.db.QueryRowContext(ctx, countSQL, filter.bindValues()...).Scan(&total); err != nil {
+		return 0, NewStorageError("search", "count full-text search matches", err)
+	}
+	return total, nil
+}
+
+// The search bindings are parameterized, so SQL injection is not possible,
+// but the FTS5 MATCH expression itself is user-controlled and SQLite rejects
+// invalid expressions with a parse error. Those rejections are caller
+// mistakes, not server failures, so newSearchQueryError maps them to the
+// validation error kind: the REST adapter answers 400 and the MCP adapter
+// answers invalid params, because both route on the shared error taxonomy of
+// internal/core/errors.go.
+
+// sqliteErrorCodeError is the SQLITE_ERROR primary result code (1) from
+// sqlite3.h under which FTS5 reports bad query syntax; modernc.org/sqlite
+// exposes it through (*sqlite.Error).Code.
+const sqliteErrorCodeError = 1
+
+// fts5SyntaxErrorMarkers are the SQLite error texts that a syntactically
+// invalid FTS5 MATCH expression produces on the bundled modernc.org/sqlite
+// driver (verified against the production schema: unicode61 tokenizer over
+// the title, breadcrumb, and content columns):
+//
+//	"fts5: syntax error near ..."  dangling operators, unbalanced
+//	                               brackets, stray punctuation
+//	"no such column: ..."          column filters (`col:term`, `-col`)
+//	                               naming a column outside the index
+//	"unterminated string"          dangling quote character
+//	"expected integer, got ..."    NEAR argument that is not an integer
+//
+// "no such column" is shared with generic SQL wording, but the SELECT that
+// runs the MATCH is a fixed fragment (searchSectionsSelect +
+// searchSectionsFrom + searchSectionsTail) no user input can alter. The pin
+// is behavioral, not syntactic: the successful-search tests
+// (TestSearchFindsMatchingSections and siblings) execute exactly these
+// fragments against the real schema, so a drifted table or column reference
+// fails them loudly, and on this path "no such column" can then only
+// originate from the user-controlled expression.
+var fts5SyntaxErrorMarkers = []string{
+	"fts5: syntax error",
+	"no such column",
+	"unterminated string",
+	"expected integer, got",
+}
+
+// newSearchQueryError classifies a failed search execution: a MATCH
+// expression rejected by FTS5's parser becomes a validation error that
+// carries the SQLite detail message, everything else stays a storage error.
+func newSearchQueryError(err error, op string) error {
+	if detail, ok := fts5SyntaxRejection(err); ok {
+		return NewValidationError("query", "",
+			fmt.Sprintf("the search query is not valid full-text query syntax: %s", detail))
+	}
+	return NewStorageError("search", op, err)
+}
+
+// fts5SyntaxRejection reports whether the driver rejected the MATCH
+// expression itself (SQLITE_ERROR plus one of the syntax error markers) and
+// returns the actionable SQLite-side detail, e.g. "no such column: hello".
+func fts5SyntaxRejection(err error) (string, bool) {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) || sqliteErr.Code() != sqliteErrorCodeError {
+		return "", false
+	}
+	msg := sqliteErr.Error()
+	for _, marker := range fts5SyntaxErrorMarkers {
+		if strings.Contains(msg, marker) {
+			return sqliteDetail(sqliteErr), true
+		}
+	}
+	return "", false
+}
+
+// sqliteDetail extracts the SQLite-side message from a modernc.org/sqlite
+// error. The driver formats every runtime error as "<errstr>: <errmsg>
+// (<result code>)"; the errmsg part is the actionable detail, while the
+// errstr prefix is boilerplate. If the driver format ever changes, the full
+// text is returned unchanged, only noisier.
+func sqliteDetail(err *sqlite.Error) string {
+	msg := strings.TrimSuffix(err.Error(), fmt.Sprintf(" (%d)", err.Code()))
+	if _, detail, found := strings.Cut(msg, ": "); found {
+		return detail
+	}
+	return msg
 }

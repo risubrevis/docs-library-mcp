@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { Section } from '@/api/types'
 import { buildSectionTree } from '@/composables/useSections'
@@ -112,5 +112,83 @@ describe('SectionTree', () => {
     expect(
       wrapper.find('button[aria-label="Collapse Watchers"]').exists(),
     ).toBe(true)
+  })
+})
+
+// The draggable row div is the direct parent of the title span, and DOM
+// events bubble, so drag gestures can be triggered from the span.
+function rowDiv(span: DOMWrapper<Element>): HTMLElement {
+  const row = span.element.parentElement
+  if (row === null || row.tagName !== 'DIV') {
+    throw new Error(`Expected a draggable row div above "${span.text()}"`)
+  }
+  return row
+}
+
+// jsdom events carry no DataTransfer; the components only read from it.
+function dragTransfer() {
+  return { effectAllowed: 'move', setData: () => {} }
+}
+
+describe('SectionTree drag lifecycle', () => {
+  it('dims the source subtree while dragging and clears it on dragend', async () => {
+    const wrapper = mountTree()
+    const source = findRowTitle(wrapper, 'Reactivity')
+
+    await source.trigger('dragstart', { dataTransfer: dragTransfer() })
+
+    expect(rowDiv(source).className).toContain('opacity-40')
+    const watchers = findRowTitle(wrapper, 'Watchers')
+    expect(rowDiv(watchers).className).toContain('opacity-40')
+    const directives = findRowTitle(wrapper, 'Directives')
+    expect(rowDiv(directives).className).not.toContain('opacity-40')
+    expect(wrapper.text()).toContain('Drop here to move to top level')
+
+    await directives.trigger('dragover')
+    await source.trigger('dragend')
+
+    expect(rowDiv(source).className).not.toContain('opacity-40')
+    expect(rowDiv(watchers).className).not.toContain('opacity-40')
+    expect(rowDiv(directives).className).not.toContain('bg-teal-100')
+    expect(wrapper.text()).not.toContain('Drop here to move to top level')
+    expect(wrapper.emitted('reparent')).toBeUndefined()
+  })
+
+  it('emits a reparent on a permitted drop and resets the drag state', async () => {
+    const wrapper = mountTree()
+    const directives = findRowTitle(wrapper, 'Directives')
+
+    await directives.trigger('dragstart', { dataTransfer: dragTransfer() })
+    const reactivity = findRowTitle(wrapper, 'Reactivity')
+    await reactivity.trigger('dragover')
+    await reactivity.trigger('drop')
+
+    expect(wrapper.emitted('reparent')).toStrictEqual([[4, 1]])
+    expect(rowDiv(reactivity).className).not.toContain('bg-teal-100')
+    expect(rowDiv(directives).className).not.toContain('opacity-40')
+    expect(wrapper.text()).not.toContain('Drop here to move to top level')
+
+    // The browser always fires dragend after a drop; the second cleanup must
+    // stay inert.
+    await directives.trigger('dragend')
+    expect(wrapper.emitted('reparent')).toStrictEqual([[4, 1]])
+  })
+
+  it('rejects a drop onto the dragged section itself and clears the marks', async () => {
+    const wrapper = mountTree()
+    const watchers = findRowTitle(wrapper, 'Watchers')
+
+    await watchers.trigger('dragstart', { dataTransfer: dragTransfer() })
+    await watchers.trigger('dragover')
+    await watchers.trigger('drop')
+
+    expect(wrapper.emitted('reparent')).toBeUndefined()
+    await watchers.trigger('dragend')
+
+    expect(rowDiv(watchers).className).not.toContain('opacity-40')
+    expect(rowDiv(findRowTitle(wrapper, 'Reactivity')).className).not.toContain(
+      'opacity-40',
+    )
+    expect(wrapper.text()).not.toContain('Drop here to move to top level')
   })
 })

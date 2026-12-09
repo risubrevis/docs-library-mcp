@@ -2,29 +2,26 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/risubrevis/docs-library-mcp/internal/core"
 	"github.com/risubrevis/docs-library-mcp/internal/parser"
-	"github.com/risubrevis/docs-library-mcp/internal/storage"
 )
 
 // defaultImportFilename labels pasted markdown in parse errors, mirroring the
 // file-name context the CLI import flow provides.
 const defaultImportFilename = "import.md"
 
-// importMode mirrors the CLI import conflict flags: create refuses existing
-// ids, upsert updates an existing library to match the file (or creates it),
-// replace deletes the existing library first.
-type importMode string
+// importMode mirrors core.ImportMode locally (create/upsert/replace) so the
+// request parsing stays transport-shaped while the business outcome is shared.
+type importMode = core.ImportMode
 
 const (
-	modeCreate  importMode = "create"
-	modeUpsert  importMode = "upsert"
-	modeReplace importMode = "replace"
+	modeCreate  = core.ImportCreate
+	modeUpsert  = core.ImportUpsert
+	modeReplace = core.ImportReplace
 )
 
 // importRequest accepts either a single pasted document (content) or a bulk
@@ -148,8 +145,8 @@ func bulkOutcome(results []importFileResult) (int, string) {
 	return status, fmt.Sprintf("%d of %d file(s) failed to import", failed, len(results))
 }
 
-// importFile parses and stores one document inside its own transaction
-// (design D4: a failed import leaves the database untouched).
+// importFile parses and stores one document inside its own write transaction
+// (core design D4: a failed import leaves the database untouched).
 func (h *Handler) importFile(ctx context.Context, file importFileRequest, mode importMode) importFileResult {
 	result := importFileResult{Filename: file.Filename, Warnings: []string{}}
 
@@ -167,10 +164,10 @@ func (h *Handler) importFile(ctx context.Context, file importFileRequest, mode i
 	}
 	result.LibraryID = parsed.Library.ID
 
-	replaced, err := importTree(ctx, h.db, *parsed, mode)
+	replaced, err := core.NewImportService(h.db).Import(ctx, parsed.Library, parsed.Sections, mode)
 	if err != nil {
 		result.status = importFailureStatus(err)
-		result.Errors = []string{err.Error()}
+		result.Errors = importFailureErrors(result.status, err)
 		return result
 	}
 	result.OK = true
@@ -204,6 +201,17 @@ func importFailureStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
+// importFailureErrors keeps the specific message for caller-fixable (4xx)
+// failures and substitutes a generic one for server-side (>=500) failures:
+// those wrap storage/driver detail that must not reach the wire, mirroring
+// the transport-generic bulk summary and the MCP layer's discipline.
+func importFailureErrors(status int, err error) []string {
+	if status >= http.StatusInternalServerError {
+		return []string{"internal server error"}
+	}
+	return []string{err.Error()}
+}
+
 func parseImportMode(w http.ResponseWriter, raw string) (importMode, bool) {
 	if raw == "" {
 		return modeCreate, true
@@ -220,10 +228,11 @@ func parseImportMode(w http.ResponseWriter, raw string) (importMode, bool) {
 }
 
 // resolveImportFiles normalizes the single-file content form into the bulk
-// file list; the two forms are mutually exclusive.
+// file list; the two forms are mutually exclusive. An empty files array
+// counts as unset, so a body with content plus [] imports as one file.
 func resolveImportFiles(w http.ResponseWriter, req importRequest) ([]importFileRequest, bool) {
 	switch {
-	case req.Content != "" && req.Files != nil:
+	case req.Content != "" && len(req.Files) > 0:
 		writeJSONError(w, http.StatusBadRequest, "content and files are mutually exclusive")
 		return nil, false
 	case req.Content != "":
@@ -240,110 +249,16 @@ func resolveImportFiles(w http.ResponseWriter, req importRequest) ([]importFileR
 	}
 }
 
-// importTree runs one file import inside a single write transaction.
-func importTree(ctx context.Context, db *storage.DB, parsed parser.ParseResult, mode importMode) (bool, error) {
-	var replaced bool
-	err := db.WriteTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		replaced, txErr = importIntoTx(ctx, tx, parsed.Library, parsed.Sections, mode)
-		return txErr
-	})
-	if err != nil {
-		return false, err
-	}
-	return replaced, nil
-}
-
-// importIntoTx resolves the conflict mode and writes the library plus all its
-// sections inside one transaction. Replace and upsert delete the existing
-// library first; the foreign-key cascade wipes its sections. The returned
-// flag reports whether an existing library was replaced.
-func importIntoTx(ctx context.Context, tx *sql.Tx, meta parser.LibraryMeta, sections []parser.ParsedSection, mode importMode) (bool, error) {
-	existing, err := storage.GetLibraryTx(ctx, tx, meta.ID)
-	switch {
-	case err == nil && mode == modeCreate:
-		return false, core.NewConflictError("library", meta.ID,
-			"already exists; import with upsert or replace mode")
-	case err == nil:
-		if delErr := storage.DeleteLibraryTx(ctx, tx, meta.ID); delErr != nil {
-			return false, fmt.Errorf("delete existing library %q: %w", meta.ID, delErr)
-		}
-	case storage.IsNotFound(err):
-		// Fresh insert; nothing to clean up.
-	default:
-		return false, fmt.Errorf("load existing library %q: %w", meta.ID, err)
-	}
-
-	if err := storage.InsertLibraryTx(ctx, tx, storage.Library{
-		ID:          meta.ID,
-		Name:        meta.Name,
-		Version:     meta.Version,
-		Description: meta.Description,
-		Tags:        nonNilStrings(meta.Tags),
-		IsActive:    meta.IsActive,
-	}); err != nil {
-		return false, err
-	}
-	if err := insertImportedSections(ctx, tx, meta.ID, sections); err != nil {
-		return false, err
-	}
-	return existing != nil, nil
-}
-
-// insertImportedSections stores every parsed section in document order,
-// resolving each parent by heading depth, so parents land before their
-// children and sort_order values follow the document exactly.
-func insertImportedSections(ctx context.Context, tx *sql.Tx, libraryID string, sections []parser.ParsedSection) error {
-	parents := resolveParentIndexes(sections)
-	ids := make([]int64, len(sections))
-	for i, section := range sections {
-		id, err := storage.InsertSectionTx(ctx, tx, storage.Section{
-			LibraryID:     libraryID,
-			ParentID:      parentIDAt(ids, parents[i]),
-			Title:         section.Title,
-			Breadcrumb:    section.Breadcrumb,
-			HeadingLevel:  section.HeadingLevel,
-			Content:       section.Content,
-			TokenEstimate: section.TokenEstimate,
-			SortOrder:     i,
-			IsActive:      true,
-		})
-		if err != nil {
-			return err
-		}
-		ids[i] = id
-	}
-	return nil
-}
-
-// resolveParentIndexes maps each section to the index of the nearest
-// preceding shallower heading, or -1 when the section is a root.
-func resolveParentIndexes(sections []parser.ParsedSection) []int {
-	parents := make([]int, len(sections))
-	var stack []int
-	for i, section := range sections {
-		for len(stack) > 0 && sections[stack[len(stack)-1]].HeadingLevel >= section.HeadingLevel {
-			stack = stack[:len(stack)-1]
-		}
-		parents[i] = -1
-		if len(stack) > 0 {
-			parents[i] = stack[len(stack)-1]
-		}
-		stack = append(stack, i)
-	}
-	return parents
-}
-
-func parentIDAt(ids []int64, parentIndex int) *int64 {
-	if parentIndex < 0 {
-		return nil
-	}
-	return &ids[parentIndex]
-}
-
 func (h *Handler) handleVerifyImport(w http.ResponseWriter, r *http.Request) {
 	req := importRequest{}
 	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	// Verify is a single-document dry run: the bulk form is import's
+	// surface and bulk-verify is not implemented, so reject files instead
+	// of silently checking only the content field.
+	if len(req.Files) > 0 {
+		writeJSONError(w, http.StatusBadRequest, "verify supports content only; files is not supported")
 		return
 	}
 	if req.Content == "" {
@@ -437,51 +352,16 @@ func newVerifyReport(parsed *parser.ParseResult) verifyReport {
 }
 
 func (h *Handler) handleExportLibrary(w http.ResponseWriter, r *http.Request) {
-	library, err := h.libraries.Get(r.Context(), r.PathValue("id"))
+	exported, err := core.NewExportService(h.db).Document(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeDomainError(w, err)
-		return
-	}
-	sections, err := h.sections.List(r.Context(), library.ID)
-	if err != nil {
-		writeDomainError(w, err)
-		return
-	}
-
-	document, err := parser.Export(exportMeta(library), exportSections(sections))
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeFilename(library.ID)+".md"))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeFilename(exported.Library.ID)+".md"))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(document))
-}
-
-func exportMeta(library *core.Library) parser.LibraryMeta {
-	return parser.LibraryMeta{
-		ID:          library.ID,
-		Name:        library.Name,
-		Version:     library.Version,
-		Description: library.Description,
-		Tags:        library.Tags,
-		IsActive:    library.IsActive,
-	}
-}
-
-func exportSections(sections []core.Section) []parser.ExportSection {
-	exportable := make([]parser.ExportSection, len(sections))
-	for i, section := range sections {
-		exportable[i] = parser.ExportSection{
-			Title:        section.Title,
-			HeadingLevel: section.HeadingLevel,
-			Content:      section.Content,
-			SortOrder:    section.SortOrder,
-		}
-	}
-	return exportable
+	_, _ = w.Write([]byte(exported.Document))
 }
 
 // safeFilename keeps library ids from smuggling header syntax into the

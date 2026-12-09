@@ -32,7 +32,10 @@ type statsJSON struct {
 	HeadingTree     string `json:"heading_tree"`
 }
 
-type verifyReport struct {
+// cliVerifyReport is the CLI's own verify --json shape; the api package
+// keeps a different one for /api/import/verify, so the names stay greppably
+// distinct while both emit JSON without a database write.
+type cliVerifyReport struct {
 	OK       bool            `json:"ok"`
 	Library  libraryMetaJSON `json:"library"`
 	Errors   []string        `json:"errors"`
@@ -79,7 +82,7 @@ func runVerify(cmd *cobra.Command, path string, opts verifyOptions) error {
 	}
 
 	if opts.json {
-		if err := writeJSON(cmd, newVerifyReport(result)); err != nil {
+		if err := writeJSON(cmd, newCliVerifyReport(result)); err != nil {
 			return err
 		}
 	} else {
@@ -92,8 +95,8 @@ func runVerify(cmd *cobra.Command, path string, opts verifyOptions) error {
 	return nil
 }
 
-func newVerifyReport(result *parser.ParseResult) verifyReport {
-	return verifyReport{
+func newCliVerifyReport(result *parser.ParseResult) cliVerifyReport {
+	return cliVerifyReport{
 		OK:       len(result.Errors) == 0,
 		Library:  newLibraryMetaJSON(result.Library),
 		Errors:   nonNilStrings(result.Errors),
@@ -104,8 +107,8 @@ func newVerifyReport(result *parser.ParseResult) verifyReport {
 
 // failedVerifyReport keeps --json machine-readable even when the document
 // cannot be parsed at all, such as unclosed frontmatter.
-func failedVerifyReport(parseErr error) verifyReport {
-	return verifyReport{
+func failedVerifyReport(parseErr error) cliVerifyReport {
+	return cliVerifyReport{
 		Library:  libraryMetaJSON{Tags: []string{}},
 		Errors:   []string{parseErr.Error()},
 		Warnings: []string{},

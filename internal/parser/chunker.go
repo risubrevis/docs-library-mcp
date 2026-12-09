@@ -12,6 +12,14 @@ const (
 	tokenDivisor        = 4
 )
 
+// EstimateTokens reports the parser's token heuristic for content: one token
+// per tokenDivisor (4) bytes. It is the single source of the token estimate
+// so storage, reports, and MCP responses stay consistent; empty content
+// estimates to zero.
+func EstimateTokens(content string) int {
+	return len(content) / tokenDivisor
+}
+
 // heading is one entry of the nesting stack maintained while scanning.
 type heading struct {
 	level int
@@ -29,6 +37,7 @@ type codeFence struct {
 // sectionBuilder accumulates the lines of the section currently being scanned.
 type sectionBuilder struct {
 	headingLevel int
+	depth        int
 	title        string
 	breadcrumb   string
 	lines        []string
@@ -47,8 +56,9 @@ func (b *sectionBuilder) finalize(sortOrder *int) ParsedSection {
 		Title:         b.title,
 		Breadcrumb:    b.breadcrumb,
 		HeadingLevel:  b.headingLevel,
+		Depth:         b.depth,
 		Content:       content,
-		TokenEstimate: len(content) / tokenDivisor,
+		TokenEstimate: EstimateTokens(content),
 		SortOrder:     *sortOrder,
 	}
 	*sortOrder++
@@ -95,8 +105,11 @@ func scanBody(body string, lineOffset int) scanResult {
 				result.sections = append(result.sections, current.finalize(&sortOrder))
 			}
 			stack = pushHeading(stack, level, title)
+			// The stack already normalizes skipped levels, so its length is
+			// the actual nesting depth of the new heading.
 			current = &sectionBuilder{
 				headingLevel: level,
+				depth:        len(stack),
 				title:        title,
 				breadcrumb:   buildBreadcrumb(stack),
 			}
@@ -128,8 +141,10 @@ func startOverviewIfNeeded(current *sectionBuilder, line string) *sectionBuilder
 }
 
 func newOverview() *sectionBuilder {
+	// Leading prose sits at the tree root: level 1, depth 1.
 	return &sectionBuilder{
 		headingLevel: overviewLevel,
+		depth:        1,
 		title:        overviewTitle,
 		breadcrumb:   overviewTitle,
 	}

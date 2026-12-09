@@ -12,6 +12,7 @@
       "title": "Overview",
       "breadcrumb": "Overview",
       "heading_level": 1,
+      "depth": 1,
       "content": "This paragraph appears before any heading and introduces the guide.\n\nA second paragraph follows, still without any structure around it.",
       "token_estimate": 33,
       "sort_order": 0
@@ -20,6 +21,7 @@
       "title": "After the prose",
       "breadcrumb": "After the prose",
       "heading_level": 1,
+      "depth": 1,
       "content": "Content under the first heading.",
       "token_estimate": 8,
       "sort_order": 1

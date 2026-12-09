@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"runtime/debug"
 	"time"
+
+	"github.com/risubrevis/docs-library-mcp/internal/api"
 )
 
 // statusRecorder captures the response status so the access log always has
@@ -27,8 +29,9 @@ func (w *statusRecorder) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-// Flush stays reachable for handlers that stream, such as the MCP SSE
-// transport added in M4.
+// Flush forwards the http.Flusher capability to handlers behind the
+// middleware chain: the recorder must not be the reason a streaming handler
+// loses its ability to flush.
 func (w *statusRecorder) Flush() {
 	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
@@ -68,7 +71,7 @@ func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 					slog.Any("panic", recovered),
 					slog.String("stack", string(debug.Stack())),
 				)
-				writeJSONError(w, http.StatusInternalServerError, "internal server error")
+				api.WriteJSONError(w, http.StatusInternalServerError, "internal server error")
 			}
 		}()
 		next.ServeHTTP(w, r)

@@ -25,7 +25,7 @@ func newStdioCmd() *cobra.Command {
 		Short: "Serve documentation over the MCP stdio transport",
 		Long: `Serves the Model Context Protocol over stdin and stdout, letting agent harnesses and editor plugins drive docs-library-mcp without opening a network port.
 
-Each stdin line is one JSON-RPC request and each stdout line is the matching response; the tools are identical to the HTTP transport (design D8). stdout carries protocol traffic only, so all diagnostics go to stderr. The session ends on stdin EOF or SIGINT/SIGTERM. The --db path resolves in this order: flag, then optional config.yaml overrides, then XDG defaults.`,
+Each stdin line is one JSON-RPC request and each stdout line is the matching response; the tools are identical to the HTTP transport (design D8). stdout carries protocol traffic only, so all diagnostics go to stderr. The session ends on stdin EOF or SIGINT/SIGTERM. The --db path resolves in this order: flag, then the DOCS_LIBRARY_MCP_DB environment variable, then optional config.yaml overrides, then XDG defaults.`,
 		Example: `docs-library-mcp stdio
   docs-library-mcp stdio --db ~/.local/share/docs-library-mcp/docs.db`,
 		Args: noArgs,
@@ -59,16 +59,13 @@ func runStdio(cmd *cobra.Command, opts stdioOptions) error {
 }
 
 // resolveStdioOptions prefers an explicitly set --db flag and falls back to
-// the resolved configuration (XDG defaults plus optional config.yaml
-// overrides), mirroring the serve command.
+// the resolved configuration (XDG defaults, config.yaml overrides, and
+// DOCS_LIBRARY_MCP_DB), mirroring the serve command.
 func resolveStdioOptions(cmd *cobra.Command, opts stdioOptions) (stdioOptions, error) {
-	if cmd.Flags().Changed("db") {
-		return opts, nil
-	}
-	cfg, err := config.Load()
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
 	if err != nil {
 		return stdioOptions{}, err
 	}
-	opts.dbPath = cfg.DBPath
+	opts.dbPath = dbPath
 	return opts, nil
 }

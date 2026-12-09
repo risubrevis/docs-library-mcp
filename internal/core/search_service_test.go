@@ -69,6 +69,72 @@ func TestSearchReturnsValidationErrorForEmptyQuery(t *testing.T) {
 	}
 }
 
+// TestSearchRejectsInvalidFTS5QuerySyntax pins the mapping of FTS5 parser
+// rejections to the validation error kind. The MATCH expression is
+// user-controlled, so an invalid expression is a caller mistake (HTTP 400,
+// MCP invalid params) even though the SQL string itself is parameterized.
+func TestSearchRejectsInvalidFTS5QuerySyntax(t *testing.T) {
+	db, svc := newSearchTestService(t)
+	seedSearchLibrary(t, db, "vue-guide", "Vue Guide")
+	seedSearchSection(t, db, "vue-guide", "Reactivity", "Reactivity",
+		"reactivity tracks state changes")
+
+	for _, query := range []string{
+		"reactivity AND",        // dangling operator
+		"reactivity OR (",       // unbalanced bracket
+		"reactivity OR ( state", // unbalanced bracket around a term
+		"reactivity -setup",     // column exclusion outside the index
+		"hello:world",           // column filter outside the index
+		`"reactivity`,           // dangling quote character
+		`NEAR(reactivity, x)`,   // NEAR argument that is not an integer
+	} {
+		_, err := svc.Search(context.Background(), "vue-guide", query, 0, 0)
+		if !IsValidation(err) {
+			t.Errorf("Search(%q) error = %v, want a validation error", query, err)
+			continue
+		}
+		if domainErr := AsError(err); domainErr == nil ||
+			!strings.Contains(domainErr.Reason, "not valid full-text query syntax") {
+			t.Errorf("Search(%q) error = %v, want an explicit query-syntax reason", query, err)
+		}
+	}
+
+	_, err := svc.Search(context.Background(), "vue-guide", "hello:world", 0, 0)
+	if domainErr := AsError(err); domainErr == nil || !strings.Contains(domainErr.Reason, "no such column: hello") {
+		t.Errorf("error reason = %v, want the SQLite detail naming the offending column", err)
+	}
+}
+
+// TestSearchAcceptsValidFTS5Syntax guards the FTS5 error classification
+// against over-eager rejection: every expression family the index legitimately
+// supports must keep returning results.
+func TestSearchAcceptsValidFTS5Syntax(t *testing.T) {
+	db, svc := newSearchTestService(t)
+	seedSearchLibrary(t, db, "vue-guide", "Vue Guide")
+	seedSearchSection(t, db, "vue-guide", "Reactivity", "Reactivity",
+		"reactivity tracks state changes automatically")
+
+	for _, query := range []string{
+		"reactivity",
+		"reactivity AND state",
+		"reactivity OR unavailable",
+		`"reactivity"`,
+		`content:reactivity`,
+		`title:Reactivity`,
+		"NEAR(reactivity state, 3)",
+		"react*",
+	} {
+		results, err := svc.Search(context.Background(), "vue-guide", query, 0, 0)
+		if err != nil {
+			t.Errorf("Search(%q) error = %v, want a clean match", query, err)
+			continue
+		}
+		if len(results) != 1 {
+			t.Errorf("Search(%q) results = %d, want the one matching section", query, len(results))
+		}
+	}
+}
+
 func TestSearchReturnsNotFoundErrorForUnknownOrInactiveLibrary(t *testing.T) {
 	db, svc := newSearchTestService(t)
 
@@ -391,5 +457,87 @@ func TestSearchAppliesCharBudget(t *testing.T) {
 	}
 	if !strings.Contains(result.RenderedMarkdown, TruncationMarker) {
 		t.Errorf("RenderedMarkdown missing truncation marker:\n%s", result.RenderedMarkdown)
+	}
+}
+
+// TestSearchBudgetedCountsMatchesBeyondTheLimit pins TotalFound semantics: it
+// reports how many sections actually match, not how many survived the limit,
+// so consumers can react to more matches being available than were returned.
+func TestSearchBudgetedCountsMatchesBeyondTheLimit(t *testing.T) {
+	db, svc := newSearchTestService(t)
+	seedProvisioningSections(t, db, 6)
+
+	result, err := svc.SearchBudgeted(context.Background(), "", "provisioning", BudgetOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("budgeted search: %v", err)
+	}
+	if len(result.Results) != 2 {
+		t.Fatalf("len(Results) = %d, want the capped limit 2", len(result.Results))
+	}
+	if result.TotalFound != 6 {
+		t.Errorf("TotalFound = %d, want the real match count 6", result.TotalFound)
+	}
+}
+
+// TestSearchBudgetedTotalHonorsActivationFilters asserts the COUNT shares the
+// ranked query's activation scoping: counts react to library-scope, library
+// activation, and section activation exactly like the returned results.
+func TestSearchBudgetedTotalHonorsActivationFilters(t *testing.T) {
+	db, svc := newSearchTestService(t)
+	ctx := context.Background()
+	seedSearchLibrary(t, db, "vue-guide", "Vue Guide")
+	seedSearchLibrary(t, db, "go-guide", "Go Guide")
+	seedSearchSection(t, db, "vue-guide", "Deployment A", "Deployment A",
+		"Deployment pipelines build the artifact.")
+	seedSearchSection(t, db, "vue-guide", "Deployment B", "Deployment B",
+		"Deployment pipelines run the smoke tests.")
+	sectionC := seedSearchSection(t, db, "vue-guide", "Deployment C", "Deployment C",
+		"Deployment pipelines publish the release.")
+	seedSearchSection(t, db, "go-guide", "Deployment Go", "Deployment Go",
+		"Deployment of the server binary is scripted.")
+
+	// Scoped to one library the total counts only that library's matches.
+	scoped, err := svc.SearchBudgeted(ctx, "vue-guide", "deployment", BudgetOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("scoped budgeted search: %v", err)
+	}
+	if scoped.TotalFound != 3 {
+		t.Errorf("scoped TotalFound = %d, want 3 vue-guide matches", scoped.TotalFound)
+	}
+	if len(scoped.Results) != 2 {
+		t.Errorf("scoped Results = %d, want the cap 2", len(scoped.Results))
+	}
+
+	if err := db.SetLibraryActive(ctx, "go-guide", false); err != nil {
+		t.Fatalf("deactivate library: %v", err)
+	}
+	global, err := svc.SearchBudgeted(ctx, "", "deployment", BudgetOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("budgeted search after library deactivation: %v", err)
+	}
+	if global.TotalFound != 3 {
+		t.Errorf("TotalFound = %d, want 3 (inactive library excluded from the count)", global.TotalFound)
+	}
+
+	if err := db.SetSectionActive(ctx, sectionC, false); err != nil {
+		t.Fatalf("deactivate section: %v", err)
+	}
+	afterSectionToggle, err := svc.SearchBudgeted(ctx, "", "deployment", BudgetOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("budgeted search after section deactivation: %v", err)
+	}
+	if afterSectionToggle.TotalFound != 2 {
+		t.Errorf("TotalFound = %d, want 2 (inactive section excluded from the count)", afterSectionToggle.TotalFound)
+	}
+
+	if err := db.SetSectionActive(ctx, sectionC, true); err != nil {
+		t.Fatalf("reactivate section: %v", err)
+	}
+	recovered, err := svc.SearchBudgeted(ctx, "", "deployment", BudgetOptions{Limit: 2})
+	if err != nil {
+		t.Fatalf("budgeted search after reactivation: %v", err)
+	}
+	if recovered.TotalFound != 3 {
+		t.Errorf("TotalFound = %d, want 3 after reactivation", recovered.TotalFound)
 	}
 }

@@ -11,6 +11,12 @@ import (
 func documentIssues(scanned scanResult, library LibraryMeta) (errors, warnings []string) {
 	if library.Name == "" {
 		errors = append(errors, `missing required "name" field in front matter`)
+	} else if library.ID == "" {
+		// The name cannot produce an identifier under the slug convention;
+		// an empty id would collide in storage, so the import is refused.
+		errors = append(errors, fmt.Sprintf(
+			`cannot generate a library id from name %q: it has no ASCII alphanumeric characters; set an "id" field in the front matter`,
+			library.Name))
 	}
 	if scanned.unclosed != nil {
 		errors = append(errors,
@@ -36,8 +42,8 @@ func computeStats(sections []ParsedSection) ImportStats {
 		if len(section.Content) > maxChunk {
 			maxChunk = len(section.Content)
 		}
-		if section.HeadingLevel > maxDepth {
-			maxDepth = section.HeadingLevel
+		if section.Depth > maxDepth {
+			maxDepth = section.Depth
 		}
 	}
 	avgChunk := 0
@@ -54,12 +60,14 @@ func computeStats(sections []ParsedSection) ImportStats {
 }
 
 // renderHeadingTree draws the section list as an indentation-based outline.
+// Indentation follows actual nesting depth, so a heading that skips levels
+// aligns with its real position in the tree, not its raw level.
 func renderHeadingTree(sections []ParsedSection) string {
 	var lines []string
 	for _, section := range sections {
 		indent := ""
-		if section.HeadingLevel > 1 {
-			indent = strings.Repeat("  ", section.HeadingLevel-1)
+		if section.Depth > 1 {
+			indent = strings.Repeat("  ", section.Depth-1)
 		}
 		lines = append(lines, indent+section.Title)
 	}

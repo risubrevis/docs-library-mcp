@@ -135,6 +135,51 @@ func TestVerifyImportRequiresContent(t *testing.T) {
 	}
 }
 
+// TestVerifyImportRejectsFiles holds the bulk-form boundary (no bulk-verify
+// implemented): a files submission must answer 400 instead of silently
+// checking only the content field.
+func TestVerifyImportRejectsFiles(t *testing.T) {
+	_, mux := newTestAPI(t)
+
+	// Both content and files in one body must still refuse on the bulk
+	// boundary, not verify the content part silently.
+	rejection := doJSON(t, mux, http.MethodPost, "/api/import/verify", map[string]any{
+		"content": importDoc,
+		"files":   []map[string]string{{"filename": "vue.md", "content": importDoc}},
+	})
+	requireStatus(t, rejection, http.StatusBadRequest)
+	requireJSONBody(t, rejection)
+	if message := errorMessage(t, rejection); !strings.Contains(message, "files") {
+		t.Errorf("rejection should name the unsupported files field: %q", message)
+	}
+
+	// A files-only submission (no content at all) must still be refused
+	// on the bulk boundary, not by a misleading content error.
+	filesOnly := doJSON(t, mux, http.MethodPost, "/api/import/verify", map[string]any{
+		"files": []map[string]string{{"filename": "vue.md", "content": importDoc}},
+	})
+	requireStatus(t, filesOnly, http.StatusBadRequest)
+	if count := countLibraries(t, mux); count != 0 {
+		t.Errorf("verify must not write anything: %d libraries stored", count)
+	}
+}
+
+// TestImportEmptyFilesArrayCountsAsUnset holds the len-based criterion: an
+// empty files array is unset, so it never conflicts with content and a
+// files-only-empty body is simply a payload error.
+func TestImportEmptyFilesArrayCountsAsUnset(t *testing.T) {
+	_, mux := newTestAPI(t)
+
+	contentPlusEmpty := doJSON(t, mux, http.MethodPost, "/api/import",
+		map[string]any{"content": importDoc, "files": []importFileRequest{}})
+	requireStatus(t, contentPlusEmpty, http.StatusCreated)
+
+	emptyOnly := doJSON(t, mux, http.MethodPost, "/api/import",
+		map[string]any{"files": []importFileRequest{}})
+	requireStatus(t, emptyOnly, http.StatusBadRequest)
+	requireJSONBody(t, emptyOnly)
+}
+
 func TestImportCreateMode(t *testing.T) {
 	_, mux := newTestAPI(t)
 
@@ -342,6 +387,108 @@ func TestImportBulkReportsPerFileFailures(t *testing.T) {
 	if count := countLibraries(t, mux); count != 1 {
 		t.Errorf("only the valid file should be stored: %d libraries", count)
 	}
+}
+
+// TestImport500FailuresCarryGenericMessages keeps storage/driver detail off
+// the wire on the server-side failure path, while caller-fixable (4xx)
+// failures keep their specific messages. The single-file body and the bulk
+// per-file errors must agree with the already-generic bulk summary.
+func TestImport500FailuresCarryGenericMessages(t *testing.T) {
+	t.Run("conflict keeps the specific message", func(t *testing.T) {
+		_, mux := newTestAPI(t)
+
+		first := doJSON(t, mux, http.MethodPost, "/api/import", map[string]any{"content": importDoc, "mode": "create"})
+		requireStatus(t, first, http.StatusCreated)
+
+		rec := doJSON(t, mux, http.MethodPost, "/api/import", map[string]any{"content": importDoc, "mode": "create"})
+		requireStatus(t, rec, http.StatusConflict)
+		requireJSONBody(t, rec)
+		var body importFailureResponse
+		decodeBody(t, rec, &body)
+		if !strings.Contains(strings.Join(body.Errors, "; "), "already exists") {
+			t.Errorf("4xx per-file errors must keep the specific text: %v", body.Errors)
+		}
+		if !strings.Contains(body.Error, "already exists") {
+			t.Errorf("4xx single-file error must keep the specific text: %q", body.Error)
+		}
+	})
+
+	t.Run("bulk conflict keeps specific per-file errors", func(t *testing.T) {
+		_, mux := newTestAPI(t)
+		files := map[string]any{
+			"files": []map[string]string{
+				{"filename": "vue.md", "content": importDoc},
+				{"filename": "go.md", "content": bulkGoDoc},
+			},
+		}
+		first := doJSON(t, mux, http.MethodPost, "/api/import", files)
+		requireStatus(t, first, http.StatusOK)
+
+		rec := doJSON(t, mux, http.MethodPost, "/api/import", files)
+		requireStatus(t, rec, http.StatusBadRequest)
+		var body importBulkResponse
+		decodeBody(t, rec, &body)
+		if len(body.Results) != 2 {
+			t.Fatalf("bulk results = %d, want one per file", len(body.Results))
+		}
+		for i, result := range body.Results {
+			if result.OK || !strings.Contains(strings.Join(result.Errors, "; "), "already exists") {
+				t.Errorf("result %d must keep the specific 4xx conflict text: %+v", i, result)
+			}
+		}
+	})
+
+	t.Run("storage failure yields the generic message", func(t *testing.T) {
+		db, mux := newTestAPI(t)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close database: %v", err)
+		}
+
+		rec := doJSON(t, mux, http.MethodPost, "/api/import", map[string]any{"content": importDoc, "mode": "create"})
+		requireStatus(t, rec, http.StatusInternalServerError)
+		requireJSONBody(t, rec)
+		var body importFailureResponse
+		decodeBody(t, rec, &body)
+		for _, text := range append([]string{body.Error}, body.Errors...) {
+			if text != "internal server error" {
+				t.Errorf("5xx errors must be generic, got %q", text)
+			}
+		}
+		if strings.Contains(rec.Body.String(), "database") {
+			t.Errorf("driver text must not leak to the wire:\n%s", rec.Body.String())
+		}
+	})
+
+	t.Run("bulk storage failure yields generic per-file errors", func(t *testing.T) {
+		db, mux := newTestAPI(t)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close database: %v", err)
+		}
+
+		rec := doJSON(t, mux, http.MethodPost, "/api/import", map[string]any{
+			"files": []map[string]string{
+				{"filename": "vue.md", "content": importDoc},
+				{"filename": "go.md", "content": bulkGoDoc},
+			},
+		})
+		requireStatus(t, rec, http.StatusInternalServerError)
+		var body importBulkResponse
+		decodeBody(t, rec, &body)
+		if body.Error != "import failed for a server-side reason" {
+			t.Errorf("bulk summary = %q, want the generic one", body.Error)
+		}
+		if len(body.Results) != 2 {
+			t.Fatalf("bulk results = %d, want one per file", len(body.Results))
+		}
+		for i, result := range body.Results {
+			if result.OK || len(result.Errors) != 1 || result.Errors[0] != "internal server error" {
+				t.Errorf("result %d must carry only the generic error: %+v", i, result)
+			}
+		}
+		if strings.Contains(rec.Body.String(), "database") {
+			t.Errorf("driver text must not leak to the wire:\n%s", rec.Body.String())
+		}
+	})
 }
 
 func TestExportLibrary(t *testing.T) {

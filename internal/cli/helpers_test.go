@@ -260,10 +260,10 @@ func decodeJSON(t *testing.T, output string, into any) {
 	}
 }
 
-func decodeVerifyReport(t *testing.T, output string) verifyReport {
+func decodeVerifyReport(t *testing.T, output string) cliVerifyReport {
 	t.Helper()
 
-	var report verifyReport
+	var report cliVerifyReport
 	decodeJSON(t, output, &report)
 	return report
 }

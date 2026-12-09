@@ -7,8 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/risubrevis/docs-library-mcp/internal/config"
-	"github.com/risubrevis/docs-library-mcp/internal/parser"
-	"github.com/risubrevis/docs-library-mcp/internal/storage"
+	"github.com/risubrevis/docs-library-mcp/internal/core"
 )
 
 type exportOptions struct {
@@ -38,60 +37,30 @@ The document is a valid import file: it round-trips through import without exter
 
 func runExport(cmd *cobra.Command, libraryID string, opts exportOptions) error {
 	ctx := cmd.Context()
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	library, err := db.GetLibrary(ctx, libraryID)
-	if storage.IsNotFound(err) {
-		return fmt.Errorf("library %q not found", libraryID)
-	}
+	exported, err := core.NewExportService(db).Document(ctx, libraryID)
 	if err != nil {
-		return fmt.Errorf("load library %q: %w", libraryID, err)
-	}
-
-	sections, err := db.ListSections(ctx, libraryID)
-	if err != nil {
-		return fmt.Errorf("list sections of library %q: %w", libraryID, err)
-	}
-
-	document, err := parser.Export(exportMeta(*library), exportSections(sections))
-	if err != nil {
+		if core.IsNotFound(err) {
+			return fmt.Errorf("library %q not found", libraryID)
+		}
 		return fmt.Errorf("export library %q: %w", libraryID, err)
 	}
 
 	if opts.output == "" {
-		fmt.Fprint(cmd.OutOrStdout(), document)
+		fmt.Fprint(cmd.OutOrStdout(), exported.Document)
 		return nil
 	}
-	if err := os.WriteFile(opts.output, []byte(document), 0o644); err != nil {
+	if err := os.WriteFile(opts.output, []byte(exported.Document), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", opts.output, err)
 	}
 	return nil
-}
-
-func exportMeta(library storage.Library) parser.LibraryMeta {
-	return parser.LibraryMeta{
-		ID:          library.ID,
-		Name:        library.Name,
-		Version:     library.Version,
-		Description: library.Description,
-		Tags:        library.Tags,
-		IsActive:    library.IsActive,
-	}
-}
-
-func exportSections(sections []storage.Section) []parser.ExportSection {
-	exportable := make([]parser.ExportSection, 0, len(sections))
-	for _, section := range sections {
-		exportable = append(exportable, parser.ExportSection{
-			Title:        section.Title,
-			HeadingLevel: section.HeadingLevel,
-			Content:      section.Content,
-			SortOrder:    section.SortOrder,
-		})
-	}
-	return exportable
 }

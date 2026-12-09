@@ -20,9 +20,13 @@ type LibraryMeta struct {
 // ParsedSection is one chunk of the document tree before any storage
 // assignments: identifiers and parent linkage are attached during import.
 type ParsedSection struct {
-	Title         string
-	Breadcrumb    string
-	HeadingLevel  int
+	Title        string
+	Breadcrumb   string
+	HeadingLevel int
+	// Depth is the actual nesting depth, counted over ancestor headings
+	// even when levels are skipped ("# A" then "### B" nests B at depth 2
+	// although its level is 3).
+	Depth         int
 	Content       string
 	TokenEstimate int
 	SortOrder     int

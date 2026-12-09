@@ -150,8 +150,13 @@ install_binary() {
   # install_binary <source-file> <destination-path>
   # Copy to a temp file next to the destination, then rename, so a service
   # running from the old inode is never disturbed by a half-written file.
-  local src="$1" dest="$2" tmp="${2}.tmp.$$"
-  rm -f -- "$tmp"
+  # mktemp creates unpredictable names from the start (no pre-deletion), and
+  # the file is created inside the destination directory so the final rename
+  # stays on the same filesystem.
+  local src="$1" dest="$2" tmp
+  tmp="$(mktemp -p "$(dirname -- "$dest")" ".${BIN_NAME}.install.XXXXXX")" \
+    || die "Could not create a temporary file next to ${dest}."
+
   if install -m 0755 "$src" "$tmp" && mv -f -- "$tmp" "$dest"; then
     log_ok "Binary installed: ${dest}"
   else

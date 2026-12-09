@@ -156,12 +156,10 @@ func TestRegression_ResponseDeliveredOverStreamable(t *testing.T) {
 	if err := json.Unmarshal(requireSuccess(t, response), &tools); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(tools.Tools) != 2 || tools.Tools[0].Name != ToolSearchLibraries || tools.Tools[1].Name != ToolQueryDocs {
-		t.Fatalf("tools = %+v, want exactly %s and %s", tools.Tools, ToolSearchLibraries, ToolQueryDocs)
-	}
+	assertToolNameSet(t, tools.Tools)
 	// Both tools must keep closed object schemas; query_docs must expose the
 	// bounded limit.
-	docsSchema := decodeSchema(t, tools.Tools[1])
+	docsSchema := decodeSchema(t, toolByName(t, tools.Tools, ToolQueryDocs))
 	limit := docsSchema.Properties["limit"]
 	if limit.Default != core.DefaultSearchLimit || limit.Maximum != core.MaxSearchLimit {
 		t.Fatalf("limit schema = {default:%d maximum:%d}, want {default:%d maximum:%d}",
@@ -329,15 +327,13 @@ func TestRegression_QueryDocsReturnsRankedSectionsWithBreadcrumbs(t *testing.T) 
 		"query":      "ranked",
 	})
 
-	for _, want := range []string{
-		"## Appendix > Ranked Topic",
-		"*section_id: 2*",
-		"## Guide > Overview",
-		"*section_id: 1*",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("markdown missing %q:\n%s", want, text)
-		}
+	// Relevance is asserted by section title, not autoincrement ids, so the
+	// fixture seed order cannot decide the ranking.
+	if !strings.Contains(text, "## Appendix > Ranked Topic") {
+		t.Fatalf("markdown lost the strongest (title) match with its breadcrumb:\n%s", text)
+	}
+	if !strings.Contains(text, "## Guide > Overview") {
+		t.Fatalf("markdown is missing the weaker (content-only) match:\n%s", text)
 	}
 	if strings.Index(text, "## Appendix > Ranked Topic") > strings.Index(text, "## Guide > Overview") {
 		t.Fatalf("title match must rank above content-only match:\n%s", text)
@@ -524,10 +520,7 @@ func TestRegression_StdioHTTPTransportParity(t *testing.T) {
 				if err := json.Unmarshal(requireSuccess(t, response), &tools); err != nil {
 					t.Fatalf("decode tools/list result: %v", err)
 				}
-				if len(tools.Tools) != 2 ||
-					tools.Tools[0].Name != ToolSearchLibraries || tools.Tools[1].Name != ToolQueryDocs {
-					t.Fatalf("tools = %+v, want exactly %s and %s", tools.Tools, ToolSearchLibraries, ToolQueryDocs)
-				}
+				assertToolNameSet(t, tools.Tools)
 			},
 		},
 		{

@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // Output-budget policy for MCP query_docs and REST POST /api/search (D7).
@@ -27,9 +28,10 @@ type BudgetOptions struct {
 	MaxChars int
 }
 
-// BudgetResult is the outcome of a budgeted search: the packed results, how
-// many rows the query produced before packing, whether anything was cut or
-// dropped, and the Markdown rendering of exactly those results.
+// BudgetResult is the outcome of a budgeted search: the packed results, the
+// real total match count behind the query (COUNT-based, independent of the
+// limit and of packing), whether anything was cut or dropped, and the
+// Markdown rendering of exactly those results.
 type BudgetResult struct {
 	Results          []SearchResult
 	TotalFound       int
@@ -79,10 +81,32 @@ func packResults(results []SearchResult, maxChars int) ([]SearchResult, bool) {
 		if remaining <= len(TruncationMarker) {
 			return packed, true
 		}
-		result.Content = result.Content[:remaining-len(TruncationMarker)] + TruncationMarker
+		// Backing the cut up to a rune boundary keeps multi-byte scripts
+		// (Cyrillic, CJK, emoji) valid UTF-8 in REST/MCP responses; ASCII
+		// content stays byte-identical to the plain splice.
+		result.Content = truncateAtRuneBoundary(result.Content, remaining-len(TruncationMarker)) + TruncationMarker
 		return append(packed, result), true
 	}
 	return packed, false
+}
+
+// truncateAtRuneBoundary returns the longest prefix of s that fits in max
+// bytes and ends on a UTF-8 rune boundary: if the budget would cut a
+// multi-byte rune in half, it backs up to the start of that rune. Empty or
+// exhausted budgets yield an empty string, and ASCII is unaffected because
+// every byte of it is a rune start.
+func truncateAtRuneBoundary(s string, max int) string {
+	if max >= len(s) {
+		return s
+	}
+	if max <= 0 {
+		return ""
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // RenderMarkdown renders search results as self-contained Markdown blocks: a

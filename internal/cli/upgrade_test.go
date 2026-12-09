@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,6 +53,49 @@ func newUpgradeStub(t *testing.T, release githubRelease, binaryContent, checksum
 	mux.HandleFunc("/binary", func(w http.ResponseWriter, r *http.Request) {
 		stub.requests.Add(1)
 		fmt.Fprint(w, stub.binary)
+	})
+	mux.HandleFunc("/checksums", func(w http.ResponseWriter, r *http.Request) {
+		stub.requests.Add(1)
+		fmt.Fprint(w, stub.checksums)
+	})
+	stub.server = httptest.NewServer(mux)
+	t.Cleanup(stub.server.Close)
+	return stub
+}
+
+// newInterruptedDownloadStub stands in for a cut network connection: the
+// releases API document and checksums.txt arrive intact, but the binary
+// asset's stream is torn down mid-body before the client reads it all.
+func newInterruptedDownloadStub(t *testing.T, release githubRelease, binaryContent, checksums string) *upgradeStub {
+	t.Helper()
+	stub := &upgradeStub{release: release, binary: binaryContent, checksums: checksums}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		stub.requests.Add(1)
+		base := "http://" + r.Host
+		rewritten := stub.release
+		for i := range rewritten.Assets {
+			switch rewritten.Assets[i].Name {
+			case binaryAssetName():
+				rewritten.Assets[i].BrowserDownloadURL = base + "/binary-interrupted"
+			case checksumsAssetName:
+				rewritten.Assets[i].BrowserDownloadURL = base + "/checksums"
+			}
+		}
+		w.Header().Set("Content-Type", "application/vnd.github+json")
+		_ = json.NewEncoder(w).Encode(rewritten)
+	})
+	mux.HandleFunc("/binary-interrupted", func(w http.ResponseWriter, r *http.Request) {
+		stub.requests.Add(1)
+		// Announce the full length, deliver half, then abort: the client
+		// observes a truncated stream rather than a clean end of body.
+		w.Header().Set("Content-Length", strconv.Itoa(len(stub.binary)))
+		fmt.Fprint(w, stub.binary[:len(stub.binary)/2])
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		// net/http stops this panic without logging, like a dropped socket.
+		panic(http.ErrAbortHandler)
 	})
 	mux.HandleFunc("/checksums", func(w http.ResponseWriter, r *http.Request) {
 		stub.requests.Add(1)
@@ -257,6 +302,34 @@ func TestUpgradeRejectsChecksumMismatch(t *testing.T) {
 	assertOnlyBinaryInDir(t, executable)
 	if requests := stub.requests.Load(); requests != 3 {
 		t.Errorf("expected API probe plus binary and checksums downloads, got %d requests", requests)
+	}
+}
+
+// TestUpgradeKeepsOldBinaryWhenDownloadIsInterrupted pins the failure path a
+// checksum test cannot reach: the download stream dies mid-body, so nothing
+// verifiable was ever downloaded and the installed binary must not budge.
+func TestUpgradeKeepsOldBinaryWhenDownloadIsInterrupted(t *testing.T) {
+	oldContent := "old binary"
+	newContent := "this new binary is cut off before the client can finish reading it"
+	stub := newInterruptedDownloadStub(t, releaseWithAssets("v1.1.0"), newContent, checksumLine(binaryAssetName(), sha256Hex(newContent)))
+	executable := installedBinary(t, oldContent, 0o755)
+
+	_, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, executable, &fakeServiceManager{}), upgradeOptions{})
+	if err == nil {
+		t.Fatal("an interrupted download must fail the upgrade")
+	}
+	if code := ExitCode(err); code != ExitFailure {
+		t.Errorf("exit code = %d, want %d (err: %v)", code, ExitFailure, err)
+	}
+	if !strings.Contains(err.Error(), "download "+binaryAssetName()) {
+		t.Errorf("error should diagnose the interrupted download\ngot: %v", err)
+	}
+	if got := readFileForTest(t, executable); got != oldContent {
+		t.Errorf("binary must keep the old bytes untouched, got %q", got)
+	}
+	assertOnlyBinaryInDir(t, executable)
+	if requests := stub.requests.Load(); requests != 2 {
+		t.Errorf("expected API probe plus the binary download only, got %d requests", requests)
 	}
 }
 
@@ -478,6 +551,53 @@ func TestChecksumForAsset(t *testing.T) {
 		})
 	}
 }
+
+// TestCopyBinaryCapped pins the binary download cap without materializing
+// 512 MiB: the source streams zeros (or a stuck error) and the sink is
+// io.Discard, so only the copy accounting runs. At the cap exactly the copy
+// succeeds; one byte past it is a clear error, never a silent truncation.
+func TestCopyBinaryCapped(t *testing.T) {
+	t.Run("asset at the cap copies cleanly", func(t *testing.T) {
+		source := io.LimitReader(zeroReader{}, maxBinarySize)
+		if err := copyBinaryCapped(io.Discard, source); err != nil {
+			t.Fatalf("copy at cap: %v", err)
+		}
+	})
+	t.Run("asset one byte past the cap is refused", func(t *testing.T) {
+		source := io.LimitReader(zeroReader{}, maxBinarySize+1)
+		err := copyBinaryCapped(io.Discard, source)
+		if err == nil {
+			t.Fatal("an oversized asset must fail the copy")
+		}
+		if !strings.Contains(err.Error(), "download cap") {
+			t.Errorf("error should name the cap, got: %v", err)
+		}
+	})
+	t.Run("torn stream surfaces the read error", func(t *testing.T) {
+		sentinel := errors.New("connection reset mid-body")
+		err := copyBinaryCapped(io.Discard, failingReader{err: sentinel})
+		if !errors.Is(err, sentinel) {
+			t.Errorf("error = %v, want the read error", err)
+		}
+	})
+}
+
+// zeroReader is an endless source of zero bytes, so cap-boundary slices can
+// be built without buffers of the cap's size.
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 0
+	}
+	return len(p), nil
+}
+
+// failingReader always returns the same error, standing in for a torn
+// connection mid-body.
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 // fakeCommandRunner records the systemctl invocations and replays scripted
 // exit statuses, standing in for real process execution in unit tests.

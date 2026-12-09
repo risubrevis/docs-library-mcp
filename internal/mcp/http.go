@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,7 +38,19 @@ const (
 	// maxRequestBytes caps one JSON-RPC request so a runaway client cannot
 	// exhaust memory on a machine meant to run quietly.
 	maxRequestBytes = 1 << 20
+
+	// maxLiveSessions bounds the session registry. A session is issued at
+	// the END of a successful initialize: the handshake is validated first,
+	// and a new handshake reaps TTL-expired sessions before a full registry
+	// refuses it instead of letting a flood of failed or notification-shaped
+	// initializes orphan slots.
+	maxLiveSessions = 256
 )
+
+// errSessionAtCapacity reports a registry that is still full after the TTL
+// sweep; the HTTP layer maps it onto 429 so clients can retry once existing
+// sessions expire or are deleted.
+var errSessionAtCapacity = errors.New("session registry is full")
 
 // HTTPTransport adapts the transport-agnostic Handler to the Streamable HTTP
 // profile: sessions are issued at initialize, gate every later exchange, and
@@ -95,7 +108,10 @@ func (t *HTTPTransport) servePOST(w http.ResponseWriter, r *http.Request) {
 
 	response, err := t.handler.Handle(r.Context(), raw)
 	if err != nil {
-		writeHTTPError(w, http.StatusInternalServerError, "process request: "+err.Error())
+		// The only error Handle returns is a response-encoding failure, a
+		// server bug whose text is unfit for the wire; there is no log sink
+		// here to keep it, so the detail is dropped.
+		writeHTTPError(w, http.StatusInternalServerError, "failed to process request")
 		return
 	}
 	if response == nil {
@@ -106,18 +122,20 @@ func (t *HTTPTransport) servePOST(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-// serveInitialize performs the handshake: a fresh session is issued and
-// echoed in the response header so subsequent requests can present it.
+// serveInitialize performs the handshake: the protocol layer runs first, and
+// only a confirmed successful, non-notification initialize is rewarded with a
+// fresh session echoed in the response header so subsequent requests can
+// present it. Nothing spends a slot for a notification (202, one-shot), a
+// malformed request, or a rejected handshake — those would otherwise orphan
+// registry capacity until the idle TTL, letting a cross-site initialize flood
+// starve legitimate clients. A registry still at its cap after the sweep
+// answers 429, because refusing the handshake promptly is the protocol-valid
+// transport rejection a client can react to.
 func (t *HTTPTransport) serveInitialize(w http.ResponseWriter, ctx context.Context, raw []byte) {
-	entry, err := t.sessions.create()
-	if err != nil {
-		writeHTTPError(w, http.StatusInternalServerError, "create session: "+err.Error())
-		return
-	}
-
 	response, err := t.handler.Handle(ctx, raw)
 	if err != nil {
-		writeHTTPError(w, http.StatusInternalServerError, "process initialize: "+err.Error())
+		// Same encode-failure-only path as servePOST: never echo the text.
+		writeHTTPError(w, http.StatusInternalServerError, "failed to process initialize")
 		return
 	}
 	if response == nil {
@@ -126,9 +144,39 @@ func (t *HTTPTransport) serveInitialize(w http.ResponseWriter, ctx context.Conte
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
+	if !isHandshakeResponse(response) {
+		// The protocol layer rejected the initialize (parse error, invalid
+		// request or params): answering the JSON-RPC error without issuing a
+		// session is the whole point of handling before creating.
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+
+	entry, err := t.sessions.create()
+	if err != nil {
+		if errors.Is(err, errSessionAtCapacity) {
+			writeHTTPError(w, http.StatusTooManyRequests,
+				"too many live sessions; retry once existing sessions expire or are deleted")
+			return
+		}
+		writeHTTPError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
 
 	w.Header().Set(headerSessionID, entry.id)
 	writeJSON(w, http.StatusOK, response)
+}
+
+// isHandshakeResponse reports whether the encoded bytes are a successful
+// initialize result rather than a JSON-RPC error reply; only that shape
+// deserves a registry slot. Unmarshal failures cannot occur for bytes this
+// same statement just marshaled, so a miss simply keeps the slot unspent.
+func isHandshakeResponse(response []byte) bool {
+	var envelope rpcResponse
+	if err := json.Unmarshal(response, &envelope); err != nil {
+		return false
+	}
+	return envelope.Error == nil && envelope.Result != nil
 }
 
 func (t *HTTPTransport) serveDELETE(w http.ResponseWriter, r *http.Request) {
@@ -239,6 +287,9 @@ func (s *sessionStore) create() (*session, error) {
 	defer s.mu.Unlock()
 	now := time.Now()
 	s.sweep(now)
+	if len(s.sessions) >= maxLiveSessions {
+		return nil, errSessionAtCapacity
+	}
 	entry := &session{id: id, createdAt: now, lastSeen: now}
 	s.sessions[id] = entry
 	return entry, nil

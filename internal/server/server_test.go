@@ -20,13 +20,17 @@ const (
 )
 
 func newTestServer() *Server {
-	return New("127.0.0.1:0", nil)
+	return newStubServer("127.0.0.1:0")
 }
 
 // request runs a request through the fully wrapped handler, middleware
-// included, and returns the recorded response.
+// included, and returns the recorded response. The Host is normalized to the
+// loopback address the middleware chain allowlists, exactly as a real client
+// addressing the configured bind reaches the server; security_test.go drives
+// foreign Host headers explicitly.
 func request(t *testing.T, srv *Server, r *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
+	r.Host = "127.0.0.1"
 	recorder := httptest.NewRecorder()
 	srv.httpd.Handler.ServeHTTP(recorder, r)
 	return recorder
@@ -45,7 +49,11 @@ func assertJSONError(t *testing.T, recorder *httptest.ResponseRecorder, status i
 	if got := recorder.Header().Get("Content-Type"); got != wantType {
 		t.Errorf("content type = %q, want %q", got, wantType)
 	}
-	var body errorBody
+	// The writer behind the shape lives in internal/api; decoding an
+	// anonymous shape keeps this assertion independent of that package.
+	var body struct {
+		Error string `json:"error"`
+	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode %q: %v", recorder.Body.String(), err)
 	}

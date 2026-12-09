@@ -163,7 +163,9 @@ func (h *Handler) handleUpdateLibraryOrder(w http.ResponseWriter, r *http.Reques
 func (h *Handler) writeLibrary(w http.ResponseWriter, r *http.Request, status int, library *core.Library) {
 	counts, err := h.db.ActiveSectionCounts(r.Context())
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "count active sections: "+err.Error())
+		// Storage detail stays server-side: the generic message matches the
+		// rest of the api package's 5xx responses.
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
 	response := newLibraryResponse(library)

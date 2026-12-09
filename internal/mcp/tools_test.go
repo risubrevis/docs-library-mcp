@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -173,12 +175,14 @@ func TestQueryDocsReturnsRelevanceOrderedMarkdownWithBreadcrumbs(t *testing.T) {
 		"query":      "pinia",
 	})
 
-	if !strings.Contains(text, "## Pinia") || !strings.Contains(text, "*section_id: 2*") {
-		t.Fatalf("markdown lost the strongest match with its breadcrumb:\n%s", text)
+	if !strings.Contains(text, "## Pinia") {
+		t.Fatalf("markdown lost the strongest (title) match with its breadcrumb:\n%s", text)
 	}
-	if !strings.Contains(text, "## Stores") || !strings.Contains(text, "*section_id: 1*") {
-		t.Fatalf("markdown is missing the weaker match:\n%s", text)
+	if !strings.Contains(text, "## Stores") {
+		t.Fatalf("markdown is missing the weaker (content-only) match:\n%s", text)
 	}
+	// Ranking is asserted by section title, not autoincrement ids, so the
+	// fixture seed order cannot decide which section beats which.
 	if strings.Index(text, "## Pinia") > strings.Index(text, "## Stores") {
 		t.Fatalf("title match must rank above content-only match:\n%s", text)
 	}
@@ -330,5 +334,88 @@ func TestQueryDocsNoMatchesExplainsEmptyResult(t *testing.T) {
 	})
 	if !strings.Contains(text, "No sections in") || !strings.Contains(text, "nonexistentterm") {
 		t.Fatalf("empty match should be explained:\n%s", text)
+	}
+}
+
+// TestQueryDocsSchemaTracksCoreBudgetPolicy guards the rendered query_docs
+// input schema against drifting from the enforced budget policy: the numbers
+// must equal the core constants that clamp the search, and for the current
+// constant values the wire document must stay byte-identical, so formatting
+// churn is a deliberate change.
+func TestQueryDocsSchemaTracksCoreBudgetPolicy(t *testing.T) {
+	handler, _ := withCatalogFixture(t)
+
+	result := requireSuccess(t, callJSONRPC(t, handler, 1, MethodToolsList, nil))
+	var listing toolsListResult
+	if err := json.Unmarshal(result, &listing); err != nil {
+		t.Fatalf("decode tools/list result: %v", err)
+	}
+	docs := toolByName(t, listing.Tools, ToolQueryDocs)
+
+	var schema struct {
+		Properties struct {
+			Limit struct {
+				Type    string `json:"type"`
+				Default int    `json:"default"`
+				Maximum int    `json:"maximum"`
+			} `json:"limit"`
+			MaxChars struct {
+				Type    string `json:"type"`
+				Default int    `json:"default"`
+			} `json:"max_chars"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(docs.InputSchema, &schema); err != nil {
+		t.Fatalf("decode query_docs input schema: %v", err)
+	}
+	if schema.Properties.Limit.Type != "integer" ||
+		schema.Properties.Limit.Default != core.DefaultSearchLimit ||
+		schema.Properties.Limit.Maximum != core.MaxSearchLimit {
+		t.Fatalf("limit schema = {type:%s default:%d maximum:%d}, want integer %d/%d",
+			schema.Properties.Limit.Type, schema.Properties.Limit.Default, schema.Properties.Limit.Maximum,
+			core.DefaultSearchLimit, core.MaxSearchLimit)
+	}
+	if schema.Properties.MaxChars.Type != "integer" ||
+		schema.Properties.MaxChars.Default != core.DefaultSearchMaxChars {
+		t.Fatalf("max_chars schema = {type:%s default:%d}, want integer %d",
+			schema.Properties.MaxChars.Type, schema.Properties.MaxChars.Default, core.DefaultSearchMaxChars)
+	}
+
+	// Byte-stability golden for the current constants. The encoder compacts
+	// every RawMessage on the wire, so the readable literals are compared in
+	// compacted form; the served bytes must be exactly what the pretty
+	// document produces with today's constant values, no more, no less.
+	const wantSchema = `{
+	"type": "object",
+	"properties": {
+		"library_id": {
+			"type": "string",
+			"description": "Library identifier (from search_libraries)"
+		},
+		"query": {
+			"type": "string",
+			"description": "Search query"
+		},
+		"limit": {
+			"type": "integer",
+			"default": 5,
+			"maximum": 10,
+			"description": "Max sections to return"
+		},
+		"max_chars": {
+			"type": "integer",
+			"default": 6000,
+			"description": "Max characters in response"
+		}
+	},
+	"required": ["library_id", "query"],
+	"additionalProperties": false
+}`
+	var want bytes.Buffer
+	if err := json.Compact(&want, []byte(wantSchema)); err != nil {
+		t.Fatalf("compact golden schema: %v", err)
+	}
+	if got := string(docs.InputSchema); got != want.String() {
+		t.Fatalf("query_docs input schema changed its wire format for the current constants:\ngot:  %s\nwant: %s", got, want.String())
 	}
 }

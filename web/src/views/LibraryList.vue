@@ -6,6 +6,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import LibraryForm from '@/components/LibraryForm.vue'
 import LibraryRow from '@/components/LibraryRow.vue'
 import { useLibraries } from '@/composables/useLibraries'
+import { slugify } from '@/utils/slug'
 
 type DropPosition = 'above' | 'below'
 
@@ -27,7 +28,11 @@ const {
 
 const formOpen = ref(false)
 const formTarget = ref<Library | null>(null)
-const confirmTarget = ref<Library | null>(null)
+// The dialog visibility and the pending target are separate refs on purpose:
+// ConfirmDialog clears its model before emitting `confirm`, so a target
+// merged into the model would be gone before confirmDelete reads it.
+const pendingDelete = ref<Library | null>(null)
+const confirmOpen = ref(false)
 const exportedId = ref<string | null>(null)
 const draggingId = ref<string | null>(null)
 const dropTargetId = ref<string | null>(null)
@@ -46,17 +51,8 @@ const countLabel = computed(() => {
 const listError = computed(() => (formOpen.value ? null : error.value))
 const formError = computed(() => (formOpen.value ? error.value : null))
 
-const confirmOpen = computed({
-  get: () => confirmTarget.value !== null,
-  set: (open: boolean) => {
-    if (!open) {
-      confirmTarget.value = null
-    }
-  },
-})
-
 const deleteMessage = computed(() => {
-  const target = confirmTarget.value
+  const target = pendingDelete.value
   if (target === null) {
     return ''
   }
@@ -71,6 +67,11 @@ onMounted(() => {
 function openCreate(): void {
   formTarget.value = null
   formOpen.value = true
+}
+
+function requestDelete(library: Library): void {
+  pendingDelete.value = library
+  confirmOpen.value = true
 }
 
 function openEdit(library: Library): void {
@@ -93,11 +94,15 @@ async function onFormSubmit(input: LibraryInput): Promise<void> {
 }
 
 async function confirmDelete(): Promise<void> {
-  const target = confirmTarget.value
-  confirmTarget.value = null
+  const target = pendingDelete.value
+  pendingDelete.value = null
   if (target !== null) {
     await remove(target.id)
   }
+}
+
+function cancelDelete(): void {
+  pendingDelete.value = null
 }
 
 async function onToggle(library: Library): Promise<void> {
@@ -121,14 +126,6 @@ function downloadMarkdown(library: Library, markdown: string): void {
 function exportFilename(library: Library): string {
   const stem = slugify(library.name) || slugify(library.id) || 'library'
   return `${stem}.md`
-}
-
-function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
 }
 
 async function onExport(library: Library): Promise<void> {
@@ -269,7 +266,7 @@ function indicatorFor(id: string): DropPosition | null {
         :exporting="exportedId === library.id"
         @toggle="onToggle(library)"
         @edit="openEdit(library)"
-        @remove="confirmTarget = library"
+        @remove="requestDelete(library)"
         @export="onExport(library)"
         @drag-start="onRowDragStart(library)"
         @drag-end="onRowDragEnd"
@@ -341,6 +338,7 @@ function indicatorFor(id: string): DropPosition | null {
       :message="deleteMessage"
       confirm-label="Delete"
       @confirm="confirmDelete"
+      @cancel="cancelDelete"
     />
   </div>
 </template>

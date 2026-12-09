@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/risubrevis/docs-library-mcp/internal/parser"
 )
 
 const sectionColumns = `id, library_id, parent_id, title, breadcrumb, heading_level, content, token_estimate, sort_order, is_active, created_at, updated_at`
@@ -43,7 +45,7 @@ func InsertSectionTx(ctx context.Context, tx *sql.Tx, sec Section) (int64, error
 
 func insertSection(ctx context.Context, q queryer, sec Section) (int64, error) {
 	if sec.ParentID != nil {
-		parent, err := fetchSection(q, ctx, *sec.ParentID)
+		parent, err := fetchSection(ctx, q, *sec.ParentID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, notFound("parent section", *sec.ParentID)
 		}
@@ -81,7 +83,7 @@ func nullableID(id int64) any {
 
 // GetSection returns the section with the given ID, or ErrNotFound.
 func (db *DB) GetSection(ctx context.Context, id int64) (*Section, error) {
-	section, err := fetchSection(db, ctx, id)
+	section, err := fetchSection(ctx, db, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound("section", id)
 	}
@@ -181,7 +183,7 @@ func (db *DB) UpdateSection(ctx context.Context, id int64, fields SectionUpdate)
 	}
 	if fields.Content != nil {
 		upd.add("content", *fields.Content)
-		upd.add("token_estimate", tokenEstimate(*fields.Content))
+		upd.add("token_estimate", parser.EstimateTokens(*fields.Content))
 	}
 
 	query := `UPDATE sections SET ` + upd.sql() + ` WHERE id = ?`
@@ -190,12 +192,6 @@ func (db *DB) UpdateSection(ctx context.Context, id int64, fields SectionUpdate)
 		return fmt.Errorf("update section %d: %w", id, err)
 	}
 	return requireRowsAffected(result, "section", id)
-}
-
-// tokenEstimate approximates context-window tokens by content byte count
-// (parser contract in design D6).
-func tokenEstimate(content string) int {
-	return len(content) / 4
 }
 
 // MoveSection swaps the section one slot up or down among its siblings and
@@ -211,7 +207,7 @@ func (db *DB) MoveSection(ctx context.Context, id int64, direction string) error
 }
 
 func moveSectionTx(ctx context.Context, tx *sql.Tx, id int64, direction string) error {
-	sec, err := fetchSection(tx, ctx, id)
+	sec, err := fetchSection(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return notFound("section", id)
 	}
@@ -306,31 +302,27 @@ func fetchSectionSiblings(ctx context.Context, q queryer, libraryID string, pare
 	return siblings, nil
 }
 
-// ReparentSection moves a section under a new parent (nil makes it a root).
-// The new parent must exist, live in the same library, and must not be a
-// descendant of the moved section. Among the new siblings the section becomes
-// the last child and sibling positions are renumbered.
-func (db *DB) ReparentSection(ctx context.Context, id int64, newParentID *int64) error {
-	return db.WriteTx(ctx, func(tx *sql.Tx) error {
-		return reparentSectionTx(ctx, tx, id, newParentID)
-	})
-}
-
+// reparentSectionTx moves a section under a new parent inside a
+// caller-managed transaction (the service layer commits it together with the
+// breadcrumb rewrite it triggers). The new parent must exist, live in the
+// same library, and must not be a descendant of the moved section. Among the
+// new siblings the section becomes the last child and sibling positions are
+// renumbered.
 func reparentSectionTx(ctx context.Context, tx *sql.Tx, id int64, newParentID *int64) error {
-	sec, err := fetchSection(tx, ctx, id)
+	sec, err := fetchSection(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return notFound("section", id)
 	}
 	if err != nil {
 		return fmt.Errorf("load section %d: %w", id, err)
 	}
-	if sameParent(sec.ParentID, newParentID) {
+	if SameParentID(sec.ParentID, newParentID) {
 		return nil
 	}
 
 	var parent Section
 	if newParentID != nil {
-		parent, err = fetchSection(tx, ctx, *newParentID)
+		parent, err = fetchSection(ctx, tx, *newParentID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return notFound("parent section", *newParentID)
 		}
@@ -343,7 +335,11 @@ func reparentSectionTx(ctx context.Context, tx *sql.Tx, id int64, newParentID *i
 				id, parent.LibraryID, sec.LibraryID,
 			)
 		}
-		if isDescendantOf(tx, ctx, id, parent) {
+		descendant, err := isDescendantOf(ctx, tx, id, parent)
+		if err != nil {
+			return fmt.Errorf("reparent section %d: verify ancestry under %d: %w", id, *newParentID, err)
+		}
+		if descendant {
 			return fmt.Errorf("reparent section %d under %d: cannot move a section under its own descendant", id, *newParentID)
 		}
 	}
@@ -361,31 +357,42 @@ func reparentSectionTx(ctx context.Context, tx *sql.Tx, id int64, newParentID *i
 	return nil
 }
 
-// sameParent reports whether the section already sits under the requested
-// parent (nil on both sides counts as equal).
-func sameParent(current, requested *int64) bool {
+// SameParentID reports whether the section already sits under the requested
+// parent (nil on both sides counts as equal). Exported because the core layer
+// needs the same nil-safe comparison and core already imports storage.
+func SameParentID(current, requested *int64) bool {
 	if current == nil || requested == nil {
 		return current == nil && requested == nil
 	}
 	return *current == *requested
 }
 
-// isDescendantOf walks the parent chain of candidate upward; it also rejects
-// the degenerate section == candidate case.
-func isDescendantOf(tx *sql.Tx, ctx context.Context, sectionID int64, candidate Section) bool {
+// isDescendantOf reports whether sectionID sits anywhere on the parent chain
+// of candidate, including the degenerate section == candidate case. A chain
+// read error is propagated instead of reporting "not a descendant": an
+// unreadable chain cannot prove the move safe, so the caller refuses it.
+// The visited set gives a looping parent chain the same treatment (hand
+// corrupted data only; intact databases are acyclic by the foreign keys):
+// it is reported as a cycle instead of walking the same ancestors forever.
+func isDescendantOf(ctx context.Context, tx *sql.Tx, sectionID int64, candidate Section) (bool, error) {
+	visited := make(map[int64]bool, 8)
 	for ancestor := candidate; ; {
 		if ancestor.ID == sectionID {
-			return true
+			return true, nil
 		}
+		if visited[ancestor.ID] {
+			return false, fmt.Errorf("parent chain cycle at section %d", ancestor.ID)
+		}
+		visited[ancestor.ID] = true
 		if ancestor.ParentID == nil {
-			return false
+			return false, nil
 		}
-		fetched, err := fetchSection(tx, ctx, *ancestor.ParentID)
+		fetched, err := fetchSection(ctx, tx, *ancestor.ParentID)
 		if err != nil {
-			// Broken chains (should not happen: FK + delete cascade) are
-			// treated as non-descendant; the FK update will still fail loudly
-			// if anything else is wrong.
-			return false
+			return false, fmt.Errorf(
+				"walk parent chain of section %d at ancestor %d: %w",
+				candidate.ID, *ancestor.ParentID, err,
+			)
 		}
 		ancestor = fetched
 	}

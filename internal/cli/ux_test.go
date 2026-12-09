@@ -302,9 +302,13 @@ func TestNothingToUpdateExitsTwo(t *testing.T) {
 
 // TestDataCommandsDefaultToXDGDatabasePath checks the config integration:
 // omitting --db falls back to the resolved XDG location instead of failing.
+// The config file and application environment variables are pinned empty so a
+// developer machine's config.yaml cannot redirect the default resolution.
 func TestDataCommandsDefaultToXDGDatabasePath(t *testing.T) {
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("DOCS_LIBRARY_MCP_DB", "")
 
 	_, _, err := runCLI(t, "import", corpusPath("nested_headings.md"), "--json")
 	if err != nil {

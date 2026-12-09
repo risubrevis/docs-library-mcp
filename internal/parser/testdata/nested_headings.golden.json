@@ -15,6 +15,7 @@
       "title": "Reactivity",
       "breadcrumb": "Reactivity",
       "heading_level": 1,
+      "depth": 1,
       "content": "Vue's reactivity system tracks JavaScript state changes and re-renders\nonly the parts of the DOM that depend on them.",
       "token_estimate": 29,
       "sort_order": 0
@@ -23,6 +24,7 @@
       "title": "Watchers",
       "breadcrumb": "Reactivity > Watchers",
       "heading_level": 2,
+      "depth": 2,
       "content": "Watchers run side effects whenever a tracked source changes.",
       "token_estimate": 15,
       "sort_order": 1
@@ -31,6 +33,7 @@
       "title": "watchEffect",
       "breadcrumb": "Reactivity > Watchers > watchEffect",
       "heading_level": 3,
+      "depth": 3,
       "content": "`watchEffect` runs immediately and re-runs when any dependency read\ninside it changes.",
       "token_estimate": 21,
       "sort_order": 2
@@ -39,6 +42,7 @@
       "title": "Cleanup",
       "breadcrumb": "Reactivity > Watchers > watchEffect > Cleanup",
       "heading_level": 4,
+      "depth": 4,
       "content": "Cleanup functions detach listeners before the effect re-runs.",
       "token_estimate": 15,
       "sort_order": 3
@@ -47,6 +51,7 @@
       "title": "Immediate",
       "breadcrumb": "Reactivity > Watchers > watchEffect > Cleanup > Immediate",
       "heading_level": 5,
+      "depth": 5,
       "content": "The first run happens before the first render.",
       "token_estimate": 11,
       "sort_order": 4
@@ -55,6 +60,7 @@
       "title": "Notes",
       "breadcrumb": "Reactivity > Watchers > watchEffect > Cleanup > Immediate > Notes",
       "heading_level": 6,
+      "depth": 6,
       "content": "Level six marks reference footnotes that rarely change.",
       "token_estimate": 13,
       "sort_order": 5

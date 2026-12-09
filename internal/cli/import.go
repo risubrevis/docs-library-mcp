@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -10,8 +8,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/risubrevis/docs-library-mcp/internal/config"
+	"github.com/risubrevis/docs-library-mcp/internal/core"
 	"github.com/risubrevis/docs-library-mcp/internal/parser"
-	"github.com/risubrevis/docs-library-mcp/internal/storage"
 )
 
 type importOptions struct {
@@ -101,19 +99,19 @@ func runImport(cmd *cobra.Command, path string, opts importOptions) error {
 
 	meta := applyImportOverrides(result.Library, opts)
 
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	var replaced bool
-	if err := db.WriteTx(cmd.Context(), func(tx *sql.Tx) error {
-		var txErr error
-		replaced, txErr = importIntoTx(cmd.Context(), tx, meta, result.Sections, opts)
-		return txErr
-	}); err != nil {
-		return fmt.Errorf("import library %q: %w", meta.ID, err)
+	replaced, err := core.NewImportService(db).Import(cmd.Context(), meta, result.Sections, importFlagMode(opts))
+	if err != nil {
+		return importError(err, meta.ID)
 	}
 
 	if opts.json {
@@ -140,6 +138,32 @@ func printImportResult(out io.Writer, libraryID string, sectionCount int, replac
 	}
 }
 
+// importFlagMode maps the --replace/--upsert flags onto the transport-neutral
+// import modes; neither flag means create. (The mutually-exclusive case is
+// rejected by runImport before this mapping.)
+func importFlagMode(opts importOptions) core.ImportMode {
+	switch {
+	case opts.replace:
+		return core.ImportReplace
+	case opts.upsert:
+		return core.ImportUpsert
+	default:
+		return core.ImportCreate
+	}
+}
+
+// importError renders a core import failure for the CLI user. The conflict
+// case keeps the documented --replace/--upsert wording (the core reason is
+// transport-neutral); every other failure carries the import context.
+func importError(err error, libraryID string) error {
+	if core.IsConflict(err) {
+		return fmt.Errorf(
+			"import library %q: library %q already exists; pass --replace to overwrite it or --upsert to update it",
+			libraryID, libraryID)
+	}
+	return fmt.Errorf("import library %q: %w", libraryID, err)
+}
+
 // applyImportOverrides layers the CLI flags over the parsed frontmatter.
 // The identifier still comes from the parser (frontmatter id, or the generated
 // slug) and changes only through --id or the frontmatter itself.
@@ -160,106 +184,6 @@ func applyImportOverrides(parsed parser.LibraryMeta, opts importOptions) parser.
 		parsed.IsActive = false
 	}
 	return parsed
-}
-
-// importIntoTx resolves the conflict mode and writes the library plus all its
-// sections inside one transaction. Replace and upsert delete the existing
-// library first; the foreign-key cascade wipes its sections with it. The
-// returned flag reports whether an existing library was replaced.
-func importIntoTx(ctx context.Context, tx *sql.Tx, meta parser.LibraryMeta, sections []parser.ParsedSection, opts importOptions) (bool, error) {
-	_, err := storage.GetLibraryTx(ctx, tx, meta.ID)
-	if err != nil && !storage.IsNotFound(err) {
-		return false, fmt.Errorf("load existing library: %w", err)
-	}
-	exists := err == nil
-	if exists && !opts.replace && !opts.upsert {
-		return false, fmt.Errorf("library %q already exists; pass --replace to overwrite it or --upsert to update it", meta.ID)
-	}
-
-	replaced := exists
-	if replaced {
-		if err := storage.DeleteLibraryTx(ctx, tx, meta.ID); err != nil {
-			return false, fmt.Errorf("delete existing library: %w", err)
-		}
-	}
-	if err := storage.InsertLibraryTx(ctx, tx, libraryRow(meta)); err != nil {
-		return false, err
-	}
-	if err := insertSectionsTx(ctx, tx, meta.ID, sections); err != nil {
-		return false, err
-	}
-	return replaced, nil
-}
-
-func libraryRow(meta parser.LibraryMeta) storage.Library {
-	return storage.Library{
-		ID:          meta.ID,
-		Name:        meta.Name,
-		Version:     meta.Version,
-		Description: meta.Description,
-		Tags:        meta.Tags,
-		IsActive:    meta.IsActive,
-	}
-}
-
-// insertSectionsTx stores every parsed section in document order, resolving
-// each parent by heading depth, so parents land before their children and
-// sort_order values follow the document exactly.
-func insertSectionsTx(ctx context.Context, tx *sql.Tx, libraryID string, sections []parser.ParsedSection) error {
-	parents := resolveParentIndexes(sections)
-	ids := make([]int64, len(sections))
-	for i, section := range sections {
-		row := storage.Section{
-			LibraryID:     libraryID,
-			ParentID:      parentIDAt(ids, parents[i]),
-			Title:         section.Title,
-			Breadcrumb:    section.Breadcrumb,
-			HeadingLevel:  section.HeadingLevel,
-			Content:       section.Content,
-			TokenEstimate: section.TokenEstimate,
-			SortOrder:     i,
-			IsActive:      true,
-		}
-		id, err := storage.InsertSectionTx(ctx, tx, row)
-		if err != nil {
-			return err
-		}
-		ids[i] = id
-	}
-	return nil
-}
-
-// resolveParentIndexes maps each section to the index of the nearest preceding
-// shallower heading, or -1 when the section is a root.
-func resolveParentIndexes(sections []parser.ParsedSection) []int {
-	parents := make([]int, len(sections))
-	var stack []int
-	for i, section := range sections {
-		for len(stack) > 0 && sections[stack[len(stack)-1]].HeadingLevel >= section.HeadingLevel {
-			stack = stack[:len(stack)-1]
-		}
-		parents[i] = -1
-		if len(stack) > 0 {
-			parents[i] = stack[len(stack)-1]
-		}
-		stack = append(stack, i)
-	}
-	return parents
-}
-
-func parentIDAt(ids []int64, parentIndex int) *int64 {
-	if parentIndex < 0 {
-		return nil
-	}
-	return &ids[parentIndex]
-}
-
-func importValidationFailure(result *parser.ParseResult) importFailureReport {
-	return importFailureReport{
-		OK:       false,
-		Errors:   nonNilStrings(result.Errors),
-		Warnings: nonNilStrings(result.Warnings),
-	}
 }
 
 func importParseFailure(parseErr error) importFailureReport {

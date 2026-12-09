@@ -21,6 +21,51 @@ func newTestHandler(t *testing.T) (*Handler, *storage.DB) {
 	return NewHandler(db), db
 }
 
+// toolNames renders the advertised names for failure messages.
+func toolNames(tools []toolDefinition) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+// toolByName picks one advertised tool by name, so descriptive assertions
+// never depend on list position.
+func toolByName(t *testing.T, tools []toolDefinition, name string) toolDefinition {
+	t.Helper()
+	for _, tool := range tools {
+		if tool.Name == name {
+			return tool
+		}
+	}
+	t.Fatalf("tools/list has no %q: %v", name, toolNames(tools))
+	return toolDefinition{}
+}
+
+// assertToolNameSet is the order-agnostic tools/list membership assertion:
+// exactly the documented tools, without duplicates or extras. List order is
+// pinned in exactly one place, TestToolsListCanonicalOrder, so a reordering
+// or a new tool fails there and every other suite stays order-agnostic.
+func assertToolNameSet(t *testing.T, tools []toolDefinition) {
+	t.Helper()
+	seen := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		if seen[tool.Name] {
+			t.Fatalf("tool %s listed twice: %v", tool.Name, toolNames(tools))
+		}
+		seen[tool.Name] = true
+	}
+	for _, name := range []string{ToolSearchLibraries, ToolQueryDocs} {
+		if !seen[name] {
+			t.Fatalf("tools/list is missing %q: %v", name, toolNames(tools))
+		}
+	}
+	if len(tools) != 2 {
+		t.Fatalf("tools count = %d, want exactly the two documented tools: %v", len(tools), toolNames(tools))
+	}
+}
+
 type decodedResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -118,6 +163,23 @@ func decodeHandshake(t *testing.T, result json.RawMessage) initializeResult {
 	return handshake
 }
 
+// The single order pin for the tool list: adding or reordering tools is a
+// deliberate change that updates this test only; every other suite asserts
+// membership order-agnostically through assertToolNameSet.
+func TestToolsListCanonicalOrder(t *testing.T) {
+	handler, _ := newTestHandler(t)
+
+	result := requireSuccess(t, callJSONRPC(t, handler, 1, MethodToolsList, nil))
+	var listing toolsListResult
+	if err := json.Unmarshal(result, &listing); err != nil {
+		t.Fatalf("decode tools/list result: %v", err)
+	}
+	if len(listing.Tools) != 2 || listing.Tools[0].Name != ToolSearchLibraries || listing.Tools[1].Name != ToolQueryDocs {
+		t.Fatalf("tools = %v, want exactly [%s %s]",
+			toolNames(listing.Tools), ToolSearchLibraries, ToolQueryDocs)
+	}
+}
+
 func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 	handler, _ := newTestHandler(t)
 
@@ -154,6 +216,60 @@ func TestInitializeWithMalformedParamsIsInvalidParams(t *testing.T) {
 
 	response := callJSONRPC(t, handler, 8, MethodInitialize, 123)
 	requireRPCError(t, response, codeInvalidParams)
+}
+
+// An unstamped build reports the "dev" default; the stamped build version is
+// threaded through SetServerVersion exactly the way cmd/docs-library-mcp
+// wires it, and every handler captures the value at construction.
+func TestServerInfoVersionDefaultsToDevAndThreadsBuildMetadata(t *testing.T) {
+	handler, db := newTestHandler(t)
+	initialize := map[string]any{
+		"protocolVersion": ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "version-client", "version": "0"},
+	}
+
+	handshake := decodeHandshake(t, requireSuccess(t, callJSONRPC(t, handler, 1, MethodInitialize, initialize)))
+	if handshake.ServerInfo.Version != "dev" {
+		t.Fatalf("default serverInfo.version = %q, want %q", handshake.ServerInfo.Version, "dev")
+	}
+
+	SetServerVersion("2.14.0-test")
+	t.Cleanup(func() { SetServerVersion("dev") })
+
+	// A handler built before the setter keeps its captured version.
+	before := decodeHandshake(t, requireSuccess(t, callJSONRPC(t, handler, 2, MethodInitialize, initialize)))
+	if before.ServerInfo.Version != "dev" {
+		t.Fatalf("handler built before the setter changed version to %q", before.ServerInfo.Version)
+	}
+
+	// A handler constructed after the setter reports the threaded version.
+	threaded := NewHandler(db)
+	after := decodeHandshake(t, requireSuccess(t, callJSONRPC(t, threaded, 3, MethodInitialize, initialize)))
+	if after.ServerInfo.Version != "2.14.0-test" {
+		t.Fatalf("threaded serverInfo.version = %q, want %q", after.ServerInfo.Version, "2.14.0-test")
+	}
+}
+
+// SetServerVersion ignores empty strings, so a build without metadata never
+// erases the previously configured version.
+func TestSetServerVersionIgnoresEmptyStrings(t *testing.T) {
+	SetServerVersion("stamped-1")
+	t.Cleanup(func() { SetServerVersion("dev") })
+
+	SetServerVersion("")
+
+	db := testutil.NewMemoryDB(t)
+	handler := NewHandler(db)
+	initialize := map[string]any{
+		"protocolVersion": ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "version-client", "version": "0"},
+	}
+	handshake := decodeHandshake(t, requireSuccess(t, callJSONRPC(t, handler, 1, MethodInitialize, initialize)))
+	if handshake.ServerInfo.Version != "stamped-1" {
+		t.Fatalf("empty setter call erased the version, got %q", handshake.ServerInfo.Version)
+	}
 }
 
 type inputSchema struct {
@@ -194,25 +310,19 @@ func TestToolsListExposesExactlyTwoFullyDescribedTools(t *testing.T) {
 	if err := json.Unmarshal(result, &listing); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(listing.Tools) != 2 {
-		t.Fatalf("tools count = %d, want exactly 2", len(listing.Tools))
-	}
-	if listing.Tools[0].Name != ToolSearchLibraries || listing.Tools[1].Name != ToolQueryDocs {
-		t.Fatalf("tool names = [%s, %s], want [%s, %s]",
-			listing.Tools[0].Name, listing.Tools[1].Name, ToolSearchLibraries, ToolQueryDocs)
-	}
+	assertToolNameSet(t, listing.Tools)
 	for _, tool := range listing.Tools {
 		if strings.TrimSpace(tool.Description) == "" {
 			t.Errorf("tool %s must carry a description", tool.Name)
 		}
 	}
 
-	search := decodeSchema(t, listing.Tools[0])
+	search := decodeSchema(t, toolByName(t, listing.Tools, ToolSearchLibraries))
 	if _, ok := search.Properties["query"]; !ok {
 		t.Error("search_libraries schema must accept a query")
 	}
 
-	docs := decodeSchema(t, listing.Tools[1])
+	docs := decodeSchema(t, toolByName(t, listing.Tools, ToolQueryDocs))
 	if len(docs.Required) != 2 || docs.Required[0] != "library_id" || docs.Required[1] != "query" {
 		t.Fatalf("query_docs required = %v, want [library_id query]", docs.Required)
 	}
@@ -352,5 +462,42 @@ func TestLibraryNotFoundCarriesDiscoveryGuidance(t *testing.T) {
 	if !strings.Contains(mapped.Message, "library 'vue-3' not found or inactive") ||
 		!strings.Contains(mapped.Message, "search_libraries") {
 		t.Fatalf("guidance missing from: %q", mapped.Message)
+	}
+}
+
+// Server-side failures answer a generic internal error: SQLite, OS, and
+// runtime text are not caller-fixable and must never reach the wire.
+func TestInternalErrorsStayGenericOnTheWire(t *testing.T) {
+	driverText := "disk I/O error: SQLITE_BUSY near /tmp/x/dl-mcp.db"
+
+	storageMapped := errorFromDomain(core.NewStorageError("search", "run full-text query", fmt.Errorf("%s", driverText)))
+	if storageMapped.Code != codeInternalError {
+		t.Fatalf("storage code = %d, want %d", storageMapped.Code, codeInternalError)
+	}
+	if storageMapped.Message != "internal error: storage operation failed" {
+		t.Fatalf("storage message = %q, want the generic internal message", storageMapped.Message)
+	}
+
+	nonDomain := errorFromDomain(fmt.Errorf("runtime failure: %s", driverText))
+	if nonDomain.Code != codeInternalError {
+		t.Fatalf("non-domain code = %d, want %d", nonDomain.Code, codeInternalError)
+	}
+	if nonDomain.Message != "internal error" {
+		t.Fatalf("non-domain message = %q, want the bare internal message", nonDomain.Message)
+	}
+}
+
+// Caller-fixable failures keep their specific, actionable messages on the
+// wire: conflicts describe state the caller collided with, and validation
+// errors name the offending parameter.
+func TestCallerFixableErrorsKeepSpecificMessages(t *testing.T) {
+	conflict := errorFromDomain(core.NewConflictError("library", "vue-3", "library id already exists"))
+	if conflict.Code != codeInternalError || !strings.Contains(conflict.Message, "already exists") {
+		t.Fatalf("conflict lost its specific message: %+v", conflict)
+	}
+
+	validation := errorFromDomain(core.NewValidationError("query_docs", "query", "query is required and must not be empty"))
+	if validation.Code != codeInvalidParams || !strings.Contains(validation.Message, "query is required") {
+		t.Fatalf("validation lost its specific message: %+v", validation)
 	}
 }

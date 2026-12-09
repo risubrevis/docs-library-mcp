@@ -67,6 +67,19 @@ export interface SearchResponse {
   total_found: number
   truncated: boolean
   markdown: string
+  // Optional budget policy echoed by the server; older responses omit it.
+  limits?: SearchLimits
+}
+
+// Mirrors the server's budget policy bounds (internal/core/budget.go, D7):
+// the default and maximum result limits plus the character budget applied
+// across packed results. The SPA adopts published policies only when they are
+// coherent (useSearch.ts: sanitizeLimits) and clamps max_chars to a 100k
+// page budget.
+export interface SearchLimits {
+  default_limit: number
+  max_limit: number
+  max_chars: number
 }
 
 export interface VerifyLibrary {

@@ -123,6 +123,9 @@ const treeContext: SectionTreeContext = {
       expandedIds.value = new Set([...expandedIds.value, parentId])
     }
   },
+  // Clearing on dragend covers cancelled drags and drags ending outside any
+  // drop target; dropOn calls the same cleanup first.
+  endDrag,
   isDragSource: (sectionId) => draggingId.value === sectionId,
   isDropTarget: (sectionId) => dropTargetId.value === sectionId,
   isDropForbidden: (sectionId) =>

@@ -122,7 +122,11 @@ func newLibListCmd() *cobra.Command {
 }
 
 func runLibList(cmd *cobra.Command, opts libListOptions) error {
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -192,7 +196,11 @@ func newLibShowCmd() *cobra.Command {
 }
 
 func runLibShow(cmd *cobra.Command, id string, opts libShowOptions) error {
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -312,7 +320,11 @@ func runLibUpdate(cmd *cobra.Command, id string, opts libUpdateOptions) error {
 		return err
 	}
 
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -414,7 +426,11 @@ The change persists: the library disappears from the default lib list and from s
 }
 
 func runLibSetState(cmd *cobra.Command, id string, opts libStateOptions, active bool) error {
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -467,7 +483,11 @@ func newLibDeleteCmd() *cobra.Command {
 }
 
 func runLibDelete(cmd *cobra.Command, id string, opts libDeleteOptions) error {
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}

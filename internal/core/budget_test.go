@@ -3,6 +3,7 @@ package core
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNormalizeLimit(t *testing.T) {
@@ -153,6 +154,126 @@ func TestPackResultsEmptyResults(t *testing.T) {
 	}
 	if len(packed) != 0 {
 		t.Errorf("len(packed) = %d, want 0", len(packed))
+	}
+}
+
+func TestTruncateAtRuneBoundary(t *testing.T) {
+	tests := []struct {
+		name string
+		s    string
+		max  int
+		want string
+	}{
+		{"ascii cuts cleanly", "abcdef", 3, "abc"},
+		{"budget over length keeps everything", "abc", 10, "abc"},
+		{"zero budget is empty", "abcdef", 0, ""},
+		{"negative budget is empty", "abcdef", -2, ""},
+		{"two-byte runes cut on boundary", "привет", 10, "приве"},
+		{"two-byte runes back up mid rune", "привет", 9, "прив"},
+		{"three-byte runes back up mid rune", "日本語", 5, "日"},
+		{"three-byte runes land exactly", "日本語", 6, "日本"},
+		{"four-byte emoji back up mid rune", "a🚀b", 3, "a"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := truncateAtRuneBoundary(tt.s, tt.max)
+			if got != tt.want {
+				t.Fatalf("truncateAtRuneBoundary(%q, %d) = %q, want %q", tt.s, tt.max, got, tt.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("truncateAtRuneBoundary(%q, %d) = %q, which is not valid UTF-8", tt.s, tt.max, got)
+			}
+		})
+	}
+}
+
+func TestPackResultsTruncatesCyrillicContentOnRuneBoundary(t *testing.T) {
+	russian := strings.Repeat("п", 60) // 60 two-byte runes, 120 bytes
+	budget := 31
+
+	packed, truncated := packResults([]SearchResult{{SectionID: 1, Content: russian}}, budget)
+
+	if !truncated {
+		t.Fatal("truncated = false, want true for over-budget content")
+	}
+	if len(packed) != 1 {
+		t.Fatalf("len(packed) = %d, want 1", len(packed))
+	}
+	content := packed[0].Content
+	if !utf8.ValidString(content) {
+		t.Fatalf("packed content %q is not valid UTF-8 (cut split a multi-byte rune)", content)
+	}
+	if !strings.HasSuffix(content, TruncationMarker) {
+		t.Errorf("packed content = %q, want the truncation marker appended once", content)
+	}
+	prefix := strings.TrimSuffix(content, TruncationMarker)
+	if !strings.HasPrefix(russian, prefix) {
+		t.Fatalf("kept prefix %q is not a prefix of the original content", prefix)
+	}
+	if cut := len(prefix); cut < len(russian) && !utf8.RuneStart(russian[cut]) {
+		t.Fatalf("cut landed at byte %d inside a multi-byte rune", cut)
+	}
+	if total := len(content); total > budget {
+		t.Fatalf("packed content length = %d, want at most the budget %d", total, budget)
+	}
+}
+
+func TestPackResultsTruncatesCJKContentOnRuneBoundary(t *testing.T) {
+	cjk := strings.Repeat("中", 60) // 60 three-byte runes, 180 bytes
+	budget := 40
+
+	packed, truncated := packResults([]SearchResult{{SectionID: 1, Content: cjk}}, budget)
+
+	if !truncated {
+		t.Fatal("truncated = false, want true for over-budget content")
+	}
+	if len(packed) != 1 {
+		t.Fatalf("len(packed) = %d, want 1", len(packed))
+	}
+	content := packed[0].Content
+	if !utf8.ValidString(content) {
+		t.Fatalf("packed content %q is not valid UTF-8 (cut split a multi-byte rune)", content)
+	}
+	prefix := strings.TrimSuffix(content, TruncationMarker)
+	if !strings.HasPrefix(cjk, prefix) {
+		t.Fatalf("kept prefix %q is not a prefix of the original content", prefix)
+	}
+	if runes := utf8.RuneCountInString(prefix); runes != 6 || len(prefix) != 18 {
+		t.Fatalf("kept prefix = %d bytes / %d runes, want the 18-byte (6-rune) boundary", len(prefix), runes)
+	}
+	if total := len(content); total > budget {
+		t.Fatalf("packed content length = %d, want at most the budget %d", total, budget)
+	}
+}
+
+func TestPackResultsUnicodeBudgetBoundaryLandsExactly(t *testing.T) {
+	russian := strings.Repeat("п", 60)
+	budget := 30 // remaining - len(marker) = 10 bytes = whole 2-byte runes
+
+	packed, truncated := packResults([]SearchResult{{SectionID: 1, Content: russian}}, budget)
+
+	if !truncated {
+		t.Fatal("truncated = false, want true for over-budget content")
+	}
+	if len(packed) != 1 {
+		t.Fatalf("len(packed) = %d, want 1", len(packed))
+	}
+	if got := packed[0].Content; got != russian[:10]+TruncationMarker {
+		t.Fatalf("packed content = %q, want %q (ASCII-style exact cut when the budget lands on a rune boundary)",
+			got, russian[:10]+TruncationMarker)
+	}
+}
+
+func TestPackResultsAsciiTruncationStaysByteIdentical(t *testing.T) {
+	content := strings.Repeat("y", 100)
+	budget := 43
+
+	packed, _ := packResults([]SearchResult{{SectionID: 1, Content: content}}, budget)
+
+	want := content[:budget-len(TruncationMarker)] + TruncationMarker
+	if packed[0].Content != want {
+		t.Fatalf("ascii truncation = %q, want the unchanged byte splice %q", packed[0].Content, want)
 	}
 }
 

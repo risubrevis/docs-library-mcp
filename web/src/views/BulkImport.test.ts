@@ -8,7 +8,6 @@ import BulkImport from './BulkImport.vue'
 const apiMock = vi.hoisted(() => ({
   verifyImport: vi.fn(),
   importLibrary: vi.fn(),
-  importFiles: vi.fn(),
 }))
 
 vi.mock('@/api/client', async (importOriginal) => {

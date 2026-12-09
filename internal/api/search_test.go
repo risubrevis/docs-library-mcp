@@ -92,8 +92,8 @@ func TestSearchHonorsLimit(t *testing.T) {
 	if len(body.Results) != 2 {
 		t.Errorf("results = %d, want exactly the limit (2)", len(body.Results))
 	}
-	if body.TotalFound != 2 {
-		t.Errorf("total_found = %d, want 2", body.TotalFound)
+	if body.TotalFound != 3 {
+		t.Errorf("total_found = %d, want every matching section (3), not the capped result count", body.TotalFound)
 	}
 }
 
@@ -109,6 +109,36 @@ func TestSearchNoMatches(t *testing.T) {
 	}
 	if body.TotalFound != 0 {
 		t.Errorf("total_found = %d, want 0", body.TotalFound)
+	}
+}
+
+// TestSearchRejectsInvalidFTS5QuerySyntax pins the contract that FTS5 syntax
+// errors are caller mistakes: they answer 400 with an actionable message
+// instead of leaking a 500 storage failure.
+func TestSearchRejectsInvalidFTS5QuerySyntax(t *testing.T) {
+	db, mux := newTestAPI(t)
+	seedSearchData(t, db)
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"dangling operator", "reactivity AND"},
+		{"unbalanced bracket", "reactivity OR ( state"},
+		{"column exclusion outside the index", "reactivity -setup"},
+		{"column filter outside the index", "hello:world"},
+		{"dangling quote", `"reactivity`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doJSON(t, mux, http.MethodPost, "/api/search", map[string]any{
+				"library_id": "vue-3", "query": tc.query,
+			})
+			requireStatus(t, rec, http.StatusBadRequest)
+			requireJSONBody(t, rec)
+			if msg := errorMessage(t, rec); !containsAll(msg, "not valid full-text query syntax") {
+				t.Errorf("error = %q, want an explicit query-syntax message", msg)
+			}
+		})
 	}
 }
 
@@ -221,4 +251,35 @@ func containsAll(haystack string, needles ...string) bool {
 		}
 	}
 	return true
+}
+
+// TestSearchResponsePublishesLimits pins the budget-policy publication the
+// SPA playground adopts (web/src/composables/useSearch.ts: sanitizeLimits):
+// the JSON field names match the SearchLimits type and the values are exactly
+// the shared D7 constants, the single source the MCP query_docs schema also
+// renders from.
+func TestSearchResponsePublishesLimits(t *testing.T) {
+	db, mux := newTestAPI(t)
+	seedSearchData(t, db)
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/search", map[string]any{"library_id": "vue-3", "query": "vue"})
+	requireStatus(t, rec, http.StatusOK)
+	requireJSONBody(t, rec)
+
+	// Anonymous shape so a renamed JSON key decodes to zero and fails.
+	var body struct {
+		Limits struct {
+			DefaultLimit int `json:"default_limit"`
+			MaxLimit     int `json:"max_limit"`
+			MaxChars     int `json:"max_chars"`
+		} `json:"limits"`
+	}
+	decodeBody(t, rec, &body)
+
+	if body.Limits.DefaultLimit != core.DefaultSearchLimit ||
+		body.Limits.MaxLimit != core.MaxSearchLimit ||
+		body.Limits.MaxChars != core.DefaultSearchMaxChars {
+		t.Fatalf("limits = %+v, want {default_limit:%d max_limit:%d max_chars:%d}",
+			body.Limits, core.DefaultSearchLimit, core.MaxSearchLimit, core.DefaultSearchMaxChars)
+	}
 }

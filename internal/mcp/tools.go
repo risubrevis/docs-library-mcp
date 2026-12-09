@@ -18,7 +18,9 @@ const (
 )
 
 // Input schemas stay verbatim next to the handlers that interpret them.
-// RawMessage lets tools/list answer with the exact document.
+// RawMessage lets tools/list answer with the exact document. The query_docs
+// budget numbers are rendered from the core constants that enforce them, so
+// the advertised schema cannot drift from the search policy.
 var inputSchemaSearchLibraries = json.RawMessage(`{
 	"type": "object",
 	"properties": {
@@ -30,7 +32,7 @@ var inputSchemaSearchLibraries = json.RawMessage(`{
 	"additionalProperties": false
 }`)
 
-var inputSchemaQueryDocs = json.RawMessage(`{
+var inputSchemaQueryDocs = json.RawMessage(fmt.Sprintf(`{
 	"type": "object",
 	"properties": {
 		"library_id": {
@@ -43,19 +45,19 @@ var inputSchemaQueryDocs = json.RawMessage(`{
 		},
 		"limit": {
 			"type": "integer",
-			"default": 5,
-			"maximum": 10,
+			"default": %d,
+			"maximum": %d,
 			"description": "Max sections to return"
 		},
 		"max_chars": {
 			"type": "integer",
-			"default": 6000,
+			"default": %d,
 			"description": "Max characters in response"
 		}
 	},
 	"required": ["library_id", "query"],
 	"additionalProperties": false
-}`)
+}`, core.DefaultSearchLimit, core.MaxSearchLimit, core.DefaultSearchMaxChars))
 
 func toolDefinitions() []toolDefinition {
 	return []toolDefinition{

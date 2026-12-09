@@ -9,8 +9,12 @@ import (
 	"time"
 )
 
-// Timestamps are stored as ISO 8601 text (SQLite has no datetime type).
-const timestampFormat = time.RFC3339Nano
+// TimestampFormat is the layout of every SQLite timestamp column. Timestamps
+// are stored as ISO 8601 text (SQLite has no datetime type): writes go
+// through formatTime and reads through parseTimestamp. Exported so
+// transaction-scoped writers in the core layer can persist updated_at in
+// exactly the representation storage's own statements use.
+const TimestampFormat = time.RFC3339Nano
 
 // rowScanner matches both *sql.Row and *sql.Rows.
 type rowScanner interface {
@@ -146,7 +150,7 @@ func scanSection(row rowScanner) (Section, error) {
 	return sec, nil
 }
 
-func fetchSection(q queryer, ctx context.Context, id int64) (Section, error) {
+func fetchSection(ctx context.Context, q queryer, id int64) (Section, error) {
 	return scanSection(q.QueryRowContext(ctx, selectSectionSQL, id))
 }
 
@@ -173,7 +177,7 @@ func encodeTags(tags []string) (string, error) {
 }
 
 func parseTimestamp(value, column string, recordID any) (time.Time, error) {
-	parsed, err := time.Parse(timestampFormat, value)
+	parsed, err := time.Parse(TimestampFormat, value)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("parse %s %q for record %v: %w", column, value, recordID, err)
 	}
@@ -181,7 +185,7 @@ func parseTimestamp(value, column string, recordID any) (time.Time, error) {
 }
 
 func formatTime(t time.Time) string {
-	return t.Format(timestampFormat)
+	return t.Format(TimestampFormat)
 }
 
 // fillTimestamps replaces zero timestamps with the current wall clock so

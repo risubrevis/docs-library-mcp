@@ -1,4 +1,4 @@
-package parser
+package parser_test
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/risubrevis/docs-library-mcp/internal/parser"
 	"github.com/risubrevis/docs-library-mcp/internal/testutil"
 )
 
@@ -23,9 +24,12 @@ type goldenLibrary struct {
 }
 
 type goldenSection struct {
-	Title         string `json:"title"`
-	Breadcrumb    string `json:"breadcrumb"`
-	HeadingLevel  int    `json:"heading_level"`
+	Title        string `json:"title"`
+	Breadcrumb   string `json:"breadcrumb"`
+	HeadingLevel int    `json:"heading_level"`
+	// Depth pins the actual nesting depth, which may differ from
+	// heading_level when the document skips heading levels.
+	Depth         int    `json:"depth"`
 	Content       string `json:"content"`
 	TokenEstimate int    `json:"token_estimate"`
 	SortOrder     int    `json:"sort_order"`
@@ -40,7 +44,7 @@ type goldenDocument struct {
 
 // newGoldenDocument normalizes ParseResult for byte-stable JSON: lists are
 // always arrays (never null) and metadata is filtered to the pinned fields.
-func newGoldenDocument(result *ParseResult) goldenDocument {
+func newGoldenDocument(result *parser.ParseResult) goldenDocument {
 	document := goldenDocument{
 		Library: goldenLibrary{
 			ID:          result.Library.ID,
@@ -67,6 +71,7 @@ func newGoldenDocument(result *ParseResult) goldenDocument {
 			Title:         section.Title,
 			Breadcrumb:    section.Breadcrumb,
 			HeadingLevel:  section.HeadingLevel,
+			Depth:         section.Depth,
 			Content:       section.Content,
 			TokenEstimate: section.TokenEstimate,
 			SortOrder:     section.SortOrder,
@@ -80,7 +85,7 @@ func newGoldenDocument(result *ParseResult) goldenDocument {
 
 // encodeGolden keeps <, >, and & literal inside the committed JSON so the
 // corpus stays diffable and human-readable.
-func encodeGolden(result *ParseResult) ([]byte, error) {
+func encodeGolden(result *parser.ParseResult) ([]byte, error) {
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
@@ -106,7 +111,7 @@ func TestGoldenCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read fixture: %v", err)
 			}
-			result, err := Parse(name, string(content), false)
+			result, err := parser.Parse(name, string(content), false)
 			if err != nil {
 				t.Fatalf("parse %s: %v", name, err)
 			}

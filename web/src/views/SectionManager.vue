@@ -32,18 +32,17 @@ const libraryState = useApi()
 const libraryName = ref('')
 
 onMounted(() => {
+  void loadLibrary()
   void sectionsStore.refresh()
 })
 
-watch(
-  libraryId,
-  () => {
-    selectedId.value = null
-    creating.value = false
-    void loadLibrary()
-  },
-  { immediate: true },
-)
+// Resets the selection and reloads the library name when the route switches
+// to a different library; the initial load belongs to onMounted.
+watch(libraryId, () => {
+  selectedId.value = null
+  creating.value = false
+  void loadLibrary()
+})
 
 async function loadLibrary(): Promise<void> {
   const library = await libraryState.execute(() => api.getLibrary(libraryId.value))

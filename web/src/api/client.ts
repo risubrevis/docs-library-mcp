@@ -206,15 +206,6 @@ export class ApiClient {
     return body?.sections ?? []
   }
 
-  async getSection(libraryId: string, sectionId: number): Promise<Section> {
-    const section = await requestJson<Section>(
-      `/api/libraries/${encodeId(libraryId)}/sections/${sectionId}`,
-      {},
-      this.fetchFn,
-    )
-    return requireValue(section, `section ${sectionId}`)
-  }
-
   async createSection(
     libraryId: string,
     input: SectionInput,

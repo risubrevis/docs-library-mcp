@@ -127,6 +127,11 @@ func e2eStackRequest(t *testing.T, id int, method string, params any) []byte {
 	return encoded
 }
 
+// e2eStackTool is one tool name advertised by tools/list.
+type e2eStackTool struct {
+	Name string `json:"name"`
+}
+
 // e2eStackResponse is a permissive decode of any JSON-RPC envelope the
 // conversation produces; each assertion reads the fields it cares about.
 type e2eStackResponse struct {
@@ -137,9 +142,7 @@ type e2eStackResponse struct {
 		ServerInfo      struct {
 			Name string `json:"name"`
 		} `json:"serverInfo"`
-		Tools []struct {
-			Name string `json:"name"`
-		} `json:"tools"`
+		Tools   []e2eStackTool `json:"tools"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -171,6 +174,29 @@ func (r e2eStackResponse) requireText(t *testing.T) string {
 		t.Fatalf("result should carry exactly one text block, got: %+v", r.Result.Content)
 	}
 	return r.Result.Content[0].Text
+}
+
+// assertStackToolNameSet is the order-agnostic tools/list membership check
+// for the stack e2e: exactly the two documented tools, without duplicates or
+// extras. The single order pin lives in protocol_test.go
+// (TestToolsListCanonicalOrder, in-package).
+func assertStackToolNameSet(t *testing.T, tools []e2eStackTool) {
+	t.Helper()
+	seen := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		if seen[tool.Name] {
+			t.Fatalf("tool %s listed twice: %v", tool.Name, tools)
+		}
+		seen[tool.Name] = true
+	}
+	for _, name := range []string{mcp.ToolSearchLibraries, mcp.ToolQueryDocs} {
+		if !seen[name] {
+			t.Fatalf("tools/list is missing %q: %v", name, tools)
+		}
+	}
+	if len(tools) != 2 {
+		t.Fatalf("tools count = %d, want exactly the two documented tools: %v", len(tools), tools)
+	}
 }
 
 // seedStackFixture installs one active library with one searchable section.
@@ -238,10 +264,7 @@ func TestE2E_ServerStackMountsMCPEndToEnd(t *testing.T) {
 
 	listing := e2eStackSend(t, http.MethodPost, baseURL, sessionID, e2eStackRequest(t, 2, "tools/list", nil)).
 		requireStatus(t, http.StatusOK)
-	if got := e2eStackDecode(t, listing.body); len(got.Result.Tools) != 2 ||
-		got.Result.Tools[0].Name != mcp.ToolSearchLibraries || got.Result.Tools[1].Name != mcp.ToolQueryDocs {
-		t.Fatalf("tools/list = %+v, want exactly the two MCP tools", got.Result.Tools)
-	}
+	assertStackToolNameSet(t, e2eStackDecode(t, listing.body).Result.Tools)
 
 	sections := e2eStackSend(t, http.MethodPost, baseURL, sessionID, e2eStackRequest(t, 3, "tools/call", map[string]any{
 		"name": mcp.ToolQueryDocs,

@@ -32,9 +32,10 @@ export default tseslint.config(
     },
   },
   {
-    // Markdown previews render sanitized output, so the v-html warning that
-    // guards against injecting unsanitized markup does not apply to them.
-    files: ['src/components/MarkdownEditor.vue', 'src/components/MarkdownView.vue'],
+    // The read-only markdown view renders DOMPurify-sanitized output, so the
+    // v-html warning that guards against injecting unsanitized markup does
+    // not apply to it.
+    files: ['src/components/MarkdownView.vue'],
     rules: {
       'vue/no-v-html': 'off',
     },

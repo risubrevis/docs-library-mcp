@@ -26,20 +26,22 @@ const (
 	readHeaderTimeout = 10 * time.Second
 )
 
-// Server is the single-port HTTP server. Later milestones register real API
-// and MCP handlers in place of today's placeholders.
+// Server is the single-port HTTP server: the embedded SPA, the REST API, and
+// the MCP Streamable HTTP transport share one route table and one middleware
+// chain (design D10).
 type Server struct {
-	addr   string
-	db     *storage.DB
-	mux    *http.ServeMux
-	spa    spaHandler
-	httpd  *http.Server
-	logger *slog.Logger
+	addr          string
+	db            *storage.DB
+	mux           *http.ServeMux
+	spa           spaHandler
+	hostAllowlist hostAllowlist
+	httpd         *http.Server
+	logger        *slog.Logger
 }
 
-// New builds the server and its route table. The database may be nil while
-// only placeholder handlers are registered; tasks 4.4-4.6 wire it into the
-// real API handlers.
+// New builds the server and wires its route table onto the middleware chain:
+// the real REST handlers and MCP transport mount over the open database, and
+// the SPA plus /api catch-alls surround them.
 func New(addr string, db *storage.DB) *Server {
 	s := &Server{
 		addr:   addr,
@@ -48,16 +50,28 @@ func New(addr string, db *storage.DB) *Server {
 		logger: slog.Default(),
 	}
 	s.spa = newEmbeddedSPAHandler()
+	s.hostAllowlist = newHostAllowlist(addr)
 	s.registerRoutes()
 
 	s.httpd = &http.Server{
-		Addr: addr,
-		// Recovery sits inside logging so panics still produce a complete
-		// access-log line carrying the real 500 status.
-		Handler:           loggingMiddleware(s.logger, recoveryMiddleware(s.logger, s.mux)),
+		Addr:              addr,
+		Handler:           s.buildHandler(),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 	return s
+}
+
+// buildHandler assembles the middleware chain around the route table. The
+// nil-database stub router in the tests reuses it, so its answers keep
+// running the production middleware wire.
+func (s *Server) buildHandler() http.Handler {
+	return loggingMiddleware(s.logger,
+		// The security guards run inside recovery, so rejections obey
+		// the panic policy and keep access-log lines; the security
+		// headers wrap everything, panic responses included.
+		securityHeadersMiddleware(recoveryMiddleware(s.logger,
+			hostGuardMiddleware(s.hostAllowlist, s.logger,
+				apiWriteGuardMiddleware(s.mux)))))
 }
 
 // Start binds the address and serves until ctx is canceled or serving fails.

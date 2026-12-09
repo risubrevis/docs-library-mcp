@@ -120,8 +120,8 @@ func TestImportDefaultModeFailsOnExistingLibrary(t *testing.T) {
 	if err == nil {
 		t.Fatalf("default import of an existing id must fail, got success\nstdout: %s", stdout)
 	}
-	if !strings.Contains(err.Error(), "already exists") {
-		t.Errorf("conflict error should explain the problem, got: %v", err)
+	if !strings.Contains(err.Error(), "already exists; pass --replace to overwrite it or --upsert to update it") {
+		t.Errorf("conflict error should keep the documented --replace/--upsert wording, got: %v", err)
 	}
 
 	if library := snapshotLibrary(t, db, "http-reference-1-0"); library.Name != "HTTP Reference" {

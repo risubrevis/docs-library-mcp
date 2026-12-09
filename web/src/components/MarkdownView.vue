@@ -13,12 +13,10 @@ const html = computed(() => renderMarkdown(props.text))
   <!-- renderMarkdown sanitizes untrusted markup with DOMPurify before it
       reaches v-html: scripts, event handlers, and unsafe URL schemes are
       removed, and fenced code is highlighted. -->
-  <!-- eslint-disable vue/no-v-html -->
   <div
     class="markdown-view text-sm leading-relaxed text-zinc-700"
     v-html="html"
   />
-  <!-- eslint-enable vue/no-v-html -->
 </template>
 
 <style scoped>

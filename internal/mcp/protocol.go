@@ -20,10 +20,32 @@ const (
 	// version, which clients treat as the server's latest.
 	ProtocolVersion = "2025-06-18"
 
-	// ServerName and ServerVersion fill the initialize handshake's serverInfo.
-	ServerName    = "docs-library-mcp"
-	ServerVersion = "dev"
+	// ServerName fills the initialize handshake's serverInfo. The version half
+	// comes from the stamped build metadata, threaded into the package by
+	// SetServerVersion; serverVersion holds that value.
+	ServerName = "docs-library-mcp"
 )
+
+// serverVersion is reported in serverInfo. cmd/docs-library-mcp sets it from
+// the ldflags-injected build metadata before the CLI (and with it every
+// transport) starts; an unstamped build keeps the "dev" default. Handlers
+// capture the value at construction, so it must be set before any transport
+// is built.
+var serverVersion = "dev"
+
+// SetServerVersion threads the stamped build version (main's -X
+// main.version value) into the initialize handshake's serverInfo. An empty
+// string is ignored, so a binary built without metadata keeps reporting
+// "dev". Wiring note: the version only exists as a main-package ldflags
+// value; threading it through internal/cli/internal/server constructors
+// would touch packages owned elsewhere, so main applies it here instead and
+// every constructor-built handler captures it.
+func SetServerVersion(version string) {
+	if version == "" {
+		return
+	}
+	serverVersion = version
+}
 
 // Method names this server answers. The initialized notification is accepted
 // and dropped so clients can complete the MCP handshake.
@@ -51,13 +73,22 @@ const jsonRPCVersion = "2.0"
 type Handler struct {
 	libraries *core.LibraryService
 	search    *core.SearchService
+	version   string // captured from serverVersion at construction
 }
 
-// NewHandler wires the protocol layer to the core services built on db.
+// NewHandler wires the protocol layer to the core services built on db and
+// captures the current serverInfo build version.
 func NewHandler(db *storage.DB) *Handler {
+	return newHandler(db, serverVersion)
+}
+
+// newHandler pins the reported version at construction so a handler answers
+// consistently for its whole lifetime.
+func newHandler(db *storage.DB, version string) *Handler {
 	return &Handler{
 		libraries: core.NewLibraryService(db),
 		search:    core.NewSearchService(db),
+		version:   version,
 	}
 }
 
@@ -155,7 +186,7 @@ func (h *Handler) handleInitialize(params json.RawMessage) (any, *rpcError) {
 	return initializeResult{
 		ProtocolVersion: agreedProtocolVersion(requested.ProtocolVersion),
 		Capabilities:    serverCapabilities{Tools: &toolsCapability{}},
-		ServerInfo:      serverInfo{Name: ServerName, Version: ServerVersion},
+		ServerInfo:      serverInfo{Name: ServerName, Version: h.version},
 	}, nil
 }
 
@@ -217,24 +248,29 @@ func (h *Handler) handleToolsCall(ctx context.Context, params json.RawMessage) (
 
 // errorFromDomain maps the shared core error taxonomy (D1) onto JSON-RPC
 // codes: anything the caller typed wrong is invalid params (-32602), anything
-// broken on our side is internal error (-32603).
+// broken on our side is internal error (-32603). Validation, not-found, and
+// conflict errors describe caller-visible state and keep their specific
+// messages; storage (and any future kind) can embed SQLite/OS driver text in
+// its reason, so it responds generically and no driver detail reaches the
+// wire. The transports have no log sink of their own, which means internal
+// detail is dropped rather than logged — a conscious residual trade.
 func errorFromDomain(err error) *rpcError {
 	if err == nil {
 		return nil
 	}
 	domainErr := core.AsError(err)
 	if domainErr == nil {
-		return &rpcError{Code: codeInternalError, Message: "internal error: " + err.Error()}
+		return &rpcError{Code: codeInternalError, Message: "internal error"}
 	}
 	switch domainErr.Kind {
 	case core.KindNotFound:
 		return notFoundToRPCError(domainErr)
 	case core.KindValidation:
 		return invalidParams(domainErr.Error())
-	default:
-		// KindConflict and KindStorage carry no caller-fixable guidance, and
-		// future kinds fail closed to internal error.
+	case core.KindConflict:
 		return &rpcError{Code: codeInternalError, Message: "internal error: " + domainErr.Error()}
+	default:
+		return &rpcError{Code: codeInternalError, Message: "internal error: storage operation failed"}
 	}
 }
 

@@ -12,6 +12,7 @@
       "title": "Snippets",
       "breadcrumb": "Snippets",
       "heading_level": 1,
+      "depth": 1,
       "content": "This example never terminates:\n\n```python\nprint(\"under construction\")\n\nThe document simply ends without a closing fence.",
       "token_estimate": 30,
       "sort_order": 0

@@ -72,6 +72,38 @@ func TestParseStats(t *testing.T) {
 	}
 }
 
+// Stats must report the actual nesting depth when levels are skipped:
+// "# Alpha" then "### Deep" sits at depth 2 even though its raw level is 3,
+// and the heading tree indents by depth, not by level.
+func TestParseStatsSkippedLevelReportsActualDepth(t *testing.T) {
+	content := "---\nname: Skipped Depth\n---\n\n# Alpha\n\n1234\n\n### Deep\n\n12345678\n\n## Shallow\n\n1234\n"
+	result, err := Parse("skipped.md", content, false)
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if len(result.Sections) != 3 {
+		t.Fatalf("Sections = %+v, want 3", result.Sections)
+	}
+	wantDepths := []int{1, 2, 2}
+	wantLevels := []int{1, 3, 2}
+	for i, section := range result.Sections {
+		if section.Depth != wantDepths[i] {
+			t.Fatalf("section %d Depth = %d, want %d", i, section.Depth, wantDepths[i])
+		}
+		if section.HeadingLevel != wantLevels[i] {
+			t.Fatalf("section %d HeadingLevel = %d, want %d", i, section.HeadingLevel, wantLevels[i])
+		}
+	}
+	stats := result.Stats
+	wantTree := "Alpha\n  Deep\n  Shallow"
+	if stats.MaxNestingDepth != 2 {
+		t.Fatalf("MaxNestingDepth = %d, want 2 (actual nesting, not raw level 3)", stats.MaxNestingDepth)
+	}
+	if stats.HeadingTree != wantTree {
+		t.Fatalf("HeadingTree = %q, want %q", stats.HeadingTree, wantTree)
+	}
+}
+
 func TestParseStatsEmptyDocument(t *testing.T) {
 	tests := []struct {
 		name    string

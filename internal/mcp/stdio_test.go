@@ -139,13 +139,7 @@ func TestStdioConversationServesHandshakeAndBothTools(t *testing.T) {
 	if err := json.Unmarshal(requireSuccess(t, session.nextResponse()), &listing); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(listing.Tools) != 2 {
-		t.Fatalf("tools count = %d, want exactly 2", len(listing.Tools))
-	}
-	if listing.Tools[0].Name != ToolSearchLibraries || listing.Tools[1].Name != ToolQueryDocs {
-		t.Fatalf("tool names = [%s %s], want [%s %s]",
-			listing.Tools[0].Name, listing.Tools[1].Name, ToolSearchLibraries, ToolQueryDocs)
-	}
+	assertToolNameSet(t, listing.Tools)
 
 	session.sendRequest(rpcMessage(t, 3, MethodToolsCall, map[string]any{
 		"name": ToolSearchLibraries, "arguments": map[string]any{}},

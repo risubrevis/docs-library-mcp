@@ -183,10 +183,7 @@ func TestToolsListAfterInitializeReturnsBothTools(t *testing.T) {
 	if err := json.Unmarshal(requireSuccess(t, response), &listing); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(listing.Tools) != 2 ||
-		listing.Tools[0].Name != ToolSearchLibraries || listing.Tools[1].Name != ToolQueryDocs {
-		t.Fatalf("tools = %+v, want exactly %s and %s", listing.Tools, ToolSearchLibraries, ToolQueryDocs)
-	}
+	assertToolNameSet(t, listing.Tools)
 }
 
 func TestToolsCallSearchLibrariesReturnsTextContent(t *testing.T) {
@@ -268,6 +265,9 @@ func TestNotificationIsAcceptedWithoutBody(t *testing.T) {
 		assertHTTPError(t, recorder, http.StatusBadRequest)
 	})
 	t.Run("notification-shaped initialize issues no session", func(t *testing.T) {
+		// A transport of its own: the earlier subtests already issued a
+		// session, and the slot accounting here starts from an empty registry.
+		transport := newTestTransport(t)
 		recorder := postMCP(t, transport, "", rpcMessage(t, nil, MethodInitialize,
 			map[string]any{"protocolVersion": ProtocolVersion}))
 		if recorder.Code != http.StatusAccepted {
@@ -275,6 +275,47 @@ func TestNotificationIsAcceptedWithoutBody(t *testing.T) {
 		}
 		if got := recorder.Header().Get(headerSessionID); got != "" {
 			t.Errorf("notification must not be issued a session id, got %q", got)
+		}
+		if size := registrySize(transport.sessions); size != 0 {
+			t.Errorf("registry size = %d, want 0: a notification initialize must not consume a slot", size)
+		}
+	})
+}
+
+// Spent capacity must track completed handshakes, not raw POSTs: a failed
+// initialize answers its JSON-RPC error but consumes no registry slot, so a
+// flood of protocol-broken or orphan-prone initializes cannot hold the 256
+// slots for the idle TTL.
+func TestFailedInitializeConsumesNoSlot(t *testing.T) {
+	transport := newTestTransport(t)
+
+	t.Run("initialize with undecodable params", func(t *testing.T) {
+		recorder := postMCP(t, transport, "", rpcMessage(t, 1, MethodInitialize, "bogus-params"))
+		requireRPCError(t, requireJSONRPCBody(t, recorder, http.StatusOK), codeInvalidParams)
+		if got := recorder.Header().Get(headerSessionID); got != "" {
+			t.Errorf("failed initialize must not issue a %s, got %q", headerSessionID, got)
+		}
+		if size := registrySize(transport.sessions); size != 0 {
+			t.Errorf("registry size = %d, want 0: a failed initialize must not consume a slot", size)
+		}
+	})
+	t.Run("initialize with invalid request envelope", func(t *testing.T) {
+		recorder := postMCP(t, transport, "", []byte(`{"jsonrpc":"1.0","id":2,"method":"initialize"}`))
+		requireRPCError(t, requireJSONRPCBody(t, recorder, http.StatusOK), codeInvalidRequest)
+		if got := recorder.Header().Get(headerSessionID); got != "" {
+			t.Errorf("failed initialize must not issue a %s, got %q", headerSessionID, got)
+		}
+		if size := registrySize(transport.sessions); size != 0 {
+			t.Errorf("registry size = %d, want 0: a failed initialize must not consume a slot", size)
+		}
+	})
+	t.Run("successful initialize still issues a session", func(t *testing.T) {
+		sessionID, _ := initializeSession(t, transport)
+		if size := registrySize(transport.sessions); size != 1 {
+			t.Errorf("registry size = %d, want 1 for the successful handshake", size)
+		}
+		if _, alive := transport.sessions.get(sessionID); !alive {
+			t.Errorf("issued session %q must be live", sessionID)
 		}
 	})
 }

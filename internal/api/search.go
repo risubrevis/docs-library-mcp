@@ -16,11 +16,21 @@ type searchRequest struct {
 	MaxChars  int    `json:"max_chars"`
 }
 
+// searchLimitsResponse publishes the D7 budget policy from the same shared
+// core constants the MCP query_docs schema renders; the SPA playground adopts
+// it in web/src/composables/useSearch.ts (sanitizeLimits).
+type searchLimitsResponse struct {
+	DefaultLimit int `json:"default_limit"`
+	MaxLimit     int `json:"max_limit"`
+	MaxChars     int `json:"max_chars"`
+}
+
 type searchResponse struct {
 	Results    []searchResultResponse `json:"results"`
 	TotalFound int                    `json:"total_found"`
 	Truncated  bool                   `json:"truncated"`
 	Markdown   string                 `json:"markdown"`
+	Limits     searchLimitsResponse   `json:"limits"`
 }
 
 type searchResultResponse struct {
@@ -69,5 +79,10 @@ func newSearchResponse(budgeted *core.BudgetResult) searchResponse {
 		TotalFound: budgeted.TotalFound,
 		Truncated:  budgeted.Truncated,
 		Markdown:   budgeted.RenderedMarkdown,
+		Limits: searchLimitsResponse{ // adopted by the SPA (useSearch.ts)
+			DefaultLimit: core.DefaultSearchLimit,
+			MaxLimit:     core.MaxSearchLimit,
+			MaxChars:     core.DefaultSearchMaxChars,
+		},
 	}
 }

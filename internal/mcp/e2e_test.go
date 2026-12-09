@@ -172,9 +172,7 @@ func TestE2E_HTTPServeFullConversation(t *testing.T) {
 	if err := json.Unmarshal(requireSuccess(t, decodeResponse(t, listing.body)), &tools); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(tools.Tools) != 2 || tools.Tools[0].Name != ToolSearchLibraries || tools.Tools[1].Name != ToolQueryDocs {
-		t.Fatalf("tools/list = %+v, want exactly %s then %s", tools.Tools, ToolSearchLibraries, ToolQueryDocs)
-	}
+	assertToolNameSet(t, tools.Tools)
 
 	catalog := contentText(t, requireSuccess(t, decodeResponse(t, e2ePost(t, baseURL, sessionID,
 		e2eToolsCall(t, 3, ToolSearchLibraries, map[string]any{})).body)))
@@ -411,9 +409,7 @@ func TestE2E_StdioPipeFullConversation(t *testing.T) {
 	if err := json.Unmarshal(requireSuccess(t, listing), &tools); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(tools.Tools) != 2 || tools.Tools[0].Name != ToolSearchLibraries || tools.Tools[1].Name != ToolQueryDocs {
-		t.Fatalf("tools/list = %+v, want exactly %s then %s", tools.Tools, ToolSearchLibraries, ToolQueryDocs)
-	}
+	assertToolNameSet(t, tools.Tools)
 
 	catalog := contentText(t, requireSuccess(t, rig.nextResponse()))
 	if !strings.Contains(catalog, "vue-3") {
@@ -487,9 +483,7 @@ func TestE2E_StdioPipeUnknownLibraryErrorContract(t *testing.T) {
 	if err := json.Unmarshal(requireSuccess(t, after), &tools); err != nil {
 		t.Fatalf("decode tools/list result: %v", err)
 	}
-	if len(tools.Tools) != 2 || tools.Tools[0].Name != ToolSearchLibraries {
-		t.Fatalf("discovery should keep working after a tool error: %+v", tools.Tools)
-	}
+	assertToolNameSet(t, tools.Tools)
 
 	if err := rig.finish(); err != nil {
 		t.Fatalf("stdin EOF must end the session gracefully, got %v", err)

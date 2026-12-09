@@ -1,7 +1,10 @@
 package core
 
 import (
+	"database/sql"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/risubrevis/docs-library-mcp/internal/storage"
@@ -584,4 +587,300 @@ func TestDeleteSectionCascades(t *testing.T) {
 	if err := sections.Delete(serviceCtx, 999); !IsNotFound(err) {
 		t.Fatalf("unknown section: want not-found error, got %v", err)
 	}
+}
+
+func TestJoinBreadcrumbGolden(t *testing.T) {
+	tests := []struct {
+		name   string
+		parent string
+		title  string
+		want   string
+	}{
+		{"joins with the shared separator", "Reactivity", "Watchers", "Reactivity > Watchers"},
+		{"empty parent returns the title alone", "", "Getting Started", "Getting Started"},
+		{"empty title keeps the trailing separator", "Getting Started", "", "Getting Started > "},
+		{"multi-byte parent and title", "Руководство", "Установка", "Руководство > Установка"},
+		{"multi-byte emoji title", "Docs", "Release 🚀", "Docs > Release 🚀"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := joinBreadcrumb(tt.parent, tt.title); got != tt.want {
+				t.Fatalf("joinBreadcrumb(%q, %q) = %q, want %q", tt.parent, tt.title, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCreateSortOrderAfterSiblingDeletion(t *testing.T) {
+	sections, libraries, _ := newSectionService(t)
+	libraryID := createServiceLibrary(t, libraries, "vue")
+
+	createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "First", HeadingLevel: 1})
+	second := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Second", HeadingLevel: 1})
+	third := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Third", HeadingLevel: 1})
+
+	if err := sections.Delete(serviceCtx, second.ID); err != nil {
+		t.Fatalf("delete section: %v", err)
+	}
+	replacement := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Replacement", HeadingLevel: 1})
+	if replacement.SortOrder != third.SortOrder+1 {
+		t.Fatalf("replacement sort_order = %d, want highest remaining (gap left by deletion) + 1 = %d",
+			replacement.SortOrder, third.SortOrder+1)
+	}
+}
+
+func TestConcurrentCreatesAssignUniqueSiblingSortOrders(t *testing.T) {
+	sections, libraries, _ := newSectionService(t)
+	libraryID := createServiceLibrary(t, libraries, "vue")
+	parent := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Parent", HeadingLevel: 1})
+
+	const roots = 8
+	const children = 6
+	// The serially created parent is an extra member of the root group.
+	creates := roots + children + 1
+	errCh := make(chan error, creates)
+	var wg sync.WaitGroup
+	for i := 0; i < roots; i++ {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			_, err := sections.Create(serviceCtx, SectionInput{
+				LibraryID:    libraryID,
+				Title:        fmt.Sprintf("Root %d", slot),
+				HeadingLevel: 1,
+			})
+			errCh <- err
+		}(i)
+	}
+	for i := 0; i < children; i++ {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			_, err := sections.Create(serviceCtx, SectionInput{
+				LibraryID:    libraryID,
+				ParentID:     idPtr(parent.ID),
+				Title:        fmt.Sprintf("Child %d", slot),
+				HeadingLevel: 2,
+			})
+			errCh <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("concurrent create: %v", err)
+		}
+	}
+
+	listed, err := sections.List(serviceCtx, libraryID)
+	if err != nil {
+		t.Fatalf("list sections: %v", err)
+	}
+	if len(listed) != creates {
+		t.Fatalf("listed %d sections, want %d", len(listed), creates)
+	}
+
+	// Roots and children each form a sibling group: every group must come out
+	// with unique sort_orders in a plain 0..n-1 sequence.
+	ordersByGroup := func(parentID *int64) []int {
+		var orders []int
+		for _, section := range listed {
+			if storage.SameParentID(section.ParentID, parentID) {
+				orders = append(orders, section.SortOrder)
+			}
+		}
+		return orders
+	}
+	assertUniqueSequence := func(name string, parentID *int64, size int) {
+		t.Helper()
+		orders := ordersByGroup(parentID)
+		if len(orders) != size {
+			t.Fatalf("%s group holds %d sections, want %d", name, len(orders), size)
+		}
+		seen := make(map[int]bool, size)
+		for _, order := range orders {
+			if seen[order] {
+				t.Fatalf("%s group: duplicate sort_order %d (probe must run inside the insert transaction)", name, order)
+			}
+			seen[order] = true
+		}
+		for order := 0; order < size; order++ {
+			if !seen[order] {
+				t.Fatalf("%s group: sort_order %d missing, orders = %v", name, order, orders)
+			}
+		}
+	}
+	assertUniqueSequence("root", nil, roots+1)
+	assertUniqueSequence("child", idPtr(parent.ID), children)
+}
+
+// sectionSnapshot is the row projection asserted equal across a failed
+// multi-step write: a rolled-back transaction must change none of it.
+// The timestamps come out of ListSections too, so equality checking those
+// fields separately is unnecessary.
+type sectionSnapshot struct {
+	id         int64
+	parentID   *int64
+	title      string
+	breadcrumb string
+	sortOrder  int
+	isActive   bool
+}
+
+func snapshotSections(t *testing.T, db *storage.DB, libraryID string) []sectionSnapshot {
+	t.Helper()
+	records, err := db.ListSections(serviceCtx, libraryID)
+	if err != nil {
+		t.Fatalf("list sections for snapshot: %v", err)
+	}
+	snapshots := make([]sectionSnapshot, 0, len(records))
+	for _, record := range records {
+		snapshots = append(snapshots, sectionSnapshot{
+			id:         record.ID,
+			parentID:   record.ParentID,
+			title:      record.Title,
+			breadcrumb: record.Breadcrumb,
+			sortOrder:  record.SortOrder,
+			isActive:   record.IsActive,
+		})
+	}
+	return snapshots
+}
+
+func assertSnapshotUnchanged(t *testing.T, before, after []sectionSnapshot) {
+	t.Helper()
+	if len(before) != len(after) {
+		t.Fatalf("snapshot size changed: %d rows before, %d rows after", len(before), len(after))
+	}
+	for i := range before {
+		b, a := &before[i], &after[i]
+		if b.id != a.id || !storage.SameParentID(b.parentID, a.parentID) || b.title != a.title ||
+			b.breadcrumb != a.breadcrumb || b.sortOrder != a.sortOrder || b.isActive != a.isActive {
+			t.Fatalf("row %d changed despite the mid-rewrite failure: before %+v, after %+v", i, *b, *a)
+		}
+	}
+}
+
+// blockSectionUpdates installs a BEFORE UPDATE trigger that aborts exactly
+// the update of the given section, giving the breadcrumb rewrites a failure
+// point that only fires after the triggering change already landed inside
+// the same transaction.
+func blockSectionUpdates(t *testing.T, db *storage.DB, targetID int64) {
+	t.Helper()
+	triggerSQL := fmt.Sprintf(
+		`CREATE TRIGGER core_block_rewrite BEFORE UPDATE ON sections
+		WHEN new.id = %d
+		BEGIN
+			SELECT RAISE(ABORT, 'injected mid-rewrite failure');
+		END`, targetID)
+	if err := db.WriteTx(serviceCtx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(triggerSQL)
+		return err
+	}); err != nil {
+		t.Fatalf("create blocking trigger on section %d: %v", targetID, err)
+	}
+}
+
+func TestUpdateFailureMidRewriteLeavesTreeIntact(t *testing.T) {
+	sections, libraries, db := newSectionService(t)
+	libraryID := createServiceLibrary(t, libraries, "vue")
+
+	alpha := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Alpha", HeadingLevel: 1})
+	beta := createSection(t, sections, SectionInput{LibraryID: libraryID, ParentID: idPtr(alpha.ID), Title: "Beta"})
+	gamma := createSection(t, sections, SectionInput{LibraryID: libraryID, ParentID: idPtr(beta.ID), Title: "Gamma"})
+
+	// The abort fires at the grandchild, after the renamed root and the child
+	// breadcrumb already updated inside the same transaction: only a rollback
+	// can keep the tree consistent.
+	blockSectionUpdates(t, db, gamma.ID)
+	before := snapshotSections(t, db, libraryID)
+
+	if _, err := sections.Update(serviceCtx, alpha.ID, SectionUpdateInput{Title: strPtr("Alphabet")}); err == nil {
+		t.Fatal("update with injected mid-rewrite failure: want error, got nil")
+	}
+	assertSnapshotUnchanged(t, before, snapshotSections(t, db, libraryID))
+}
+
+func TestReparentFailureMidWriteLeavesTreeIntact(t *testing.T) {
+	sections, libraries, db := newSectionService(t)
+	libraryID := createServiceLibrary(t, libraries, "vue")
+
+	alpha := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Alpha", HeadingLevel: 1})
+	beta := createSection(t, sections, SectionInput{LibraryID: libraryID, ParentID: idPtr(alpha.ID), Title: "Beta"})
+	gamma := createSection(t, sections, SectionInput{LibraryID: libraryID, ParentID: idPtr(beta.ID), Title: "Gamma"})
+	standalone := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Standalone", HeadingLevel: 1})
+
+	blockSectionUpdates(t, db, gamma.ID)
+	before := snapshotSections(t, db, libraryID)
+
+	if _, err := sections.Reparent(serviceCtx, beta.ID, idPtr(standalone.ID)); err == nil {
+		t.Fatal("reparent with injected mid-rewrite failure: want error, got nil")
+	}
+	assertSnapshotUnchanged(t, before, snapshotSections(t, db, libraryID))
+
+	// The parent move itself rolled back, not just the descendants.
+	moved, err := sections.Get(serviceCtx, beta.ID)
+	if err != nil {
+		t.Fatalf("get section %d: %v", beta.ID, err)
+	}
+	if moved.ParentID == nil || *moved.ParentID != alpha.ID {
+		t.Fatalf("moved parent = %v, want the original %d", moved.ParentID, alpha.ID)
+	}
+	assertBreadcrumb(t, sections, beta.ID, "Alpha > Beta")
+	assertBreadcrumb(t, sections, gamma.ID, "Alpha > Beta > Gamma")
+	testutil.AssertFTSSync(t, db, beta.ID)
+}
+
+// TestReparentRevalidatesInsideTransaction pins the TOCTOU guard: the
+// structural invariants are re-checked inside the transaction, because the
+// pre-transaction reads may have gone stale by the time the write lock is
+// taken. Each sub-test corrupts the in-transaction state exactly the way a
+// concurrent writer between the pre-tx reads and the lock would; without
+// the re-validation the move would commit a parent cycle and the breadcrumb
+// rewrite would recurse into it without end.
+func TestReparentRevalidatesInsideTransaction(t *testing.T) {
+	sections, libraries, db := newSectionService(t)
+	libraryID := createServiceLibrary(t, libraries, "vue")
+
+	alpha := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Alpha", HeadingLevel: 1})
+	moved := createSection(t, sections, SectionInput{LibraryID: libraryID, ParentID: idPtr(alpha.ID), Title: "Moved"})
+	target := createSection(t, sections, SectionInput{LibraryID: libraryID, Title: "Target", HeadingLevel: 1})
+	before := snapshotSections(t, db, libraryID)
+
+	t.Run("refuses a parent that moved into the section's subtree", func(t *testing.T) {
+		err := db.WriteTx(serviceCtx, func(tx *sql.Tx) error {
+			// The concurrent writer's move: the target became a child of the
+			// moved section after the pre-tx reads.
+			if _, execErr := tx.ExecContext(serviceCtx,
+				`UPDATE sections SET parent_id = ? WHERE id = ?`, moved.ID, target.ID); execErr != nil {
+				t.Errorf("simulate concurrent re-parent: %v", execErr)
+				return execErr
+			}
+			return reparentSectionTx(serviceCtx, tx, libraryID, moved.ID, idPtr(target.ID), "Alpha > Moved")
+		})
+		if !IsValidation(err) || !strings.Contains(err.Error(), "own descendant") {
+			t.Fatalf("in-tx reparent under a parent that entered the subtree = %v, want validation error naming the descendant", err)
+		}
+		assertSnapshotUnchanged(t, before, snapshotSections(t, db, libraryID))
+		assertBreadcrumb(t, sections, target.ID, "Target")
+	})
+
+	t.Run("refuses a parent that left the library", func(t *testing.T) {
+		err := db.WriteTx(serviceCtx, func(tx *sql.Tx) error {
+			// The concurrent writer's move: the target row vanished — deleted,
+			// or taken to another library — before the lock was taken.
+			if _, execErr := tx.ExecContext(serviceCtx,
+				`DELETE FROM sections WHERE id = ?`, target.ID); execErr != nil {
+				t.Errorf("simulate concurrent parent removal: %v", execErr)
+				return execErr
+			}
+			return reparentSectionTx(serviceCtx, tx, libraryID, moved.ID, idPtr(target.ID), "Alpha > Moved")
+		})
+		if !IsValidation(err) || !strings.Contains(err.Error(), "is no longer part of library") {
+			t.Fatalf("in-tx reparent under a vanished parent = %v, want validation error naming the library", err)
+		}
+		assertSnapshotUnchanged(t, before, snapshotSections(t, db, libraryID))
+	})
 }

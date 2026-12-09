@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/risubrevis/docs-library-mcp/internal/api"
 	"github.com/risubrevis/docs-library-mcp/web"
 )
 
@@ -49,7 +50,7 @@ func mustReadIndex(assets fs.FS) []byte {
 func (h spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		api.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 

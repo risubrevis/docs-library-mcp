@@ -113,7 +113,11 @@ Active and inactive sections both appear; the state column tells them apart. --j
 }
 
 func runSectionList(cmd *cobra.Command, libraryID string, opts sectionListOptions) error {
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -233,7 +237,11 @@ func runSectionSetState(cmd *cobra.Command, rawID string, opts sectionStateOptio
 		return err
 	}
 
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -302,7 +310,11 @@ func runSectionMove(cmd *cobra.Command, rawID string, opts sectionMoveOptions) e
 		return err
 	}
 
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}
@@ -394,7 +406,11 @@ func runSectionDelete(cmd *cobra.Command, rawID string, opts sectionDeleteOption
 		return err
 	}
 
-	db, err := openDatabase(opts.dbPath)
+	dbPath, err := resolveDatabasePath(cmd, opts.dbPath)
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(dbPath)
 	if err != nil {
 		return err
 	}

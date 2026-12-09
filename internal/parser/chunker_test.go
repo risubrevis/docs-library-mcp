@@ -27,11 +27,11 @@ func scanSections(t *testing.T, body string) []ParsedSection {
 func TestChunkerNestedHeadings(t *testing.T) {
 	body := "# Reactivity\n\nTracks state.\n\n## Watchers\n\nRuns effects.\n\n### watchEffect\n\nImmediate re-runs.\n"
 	want := []ParsedSection{
-		{Title: "Reactivity", Breadcrumb: "Reactivity", HeadingLevel: 1, Content: "Tracks state.",
+		{Title: "Reactivity", Breadcrumb: "Reactivity", HeadingLevel: 1, Depth: 1, Content: "Tracks state.",
 			TokenEstimate: len("Tracks state.") / 4, SortOrder: 0},
-		{Title: "Watchers", Breadcrumb: "Reactivity > Watchers", HeadingLevel: 2, Content: "Runs effects.",
+		{Title: "Watchers", Breadcrumb: "Reactivity > Watchers", HeadingLevel: 2, Depth: 2, Content: "Runs effects.",
 			TokenEstimate: len("Runs effects.") / 4, SortOrder: 1},
-		{Title: "watchEffect", Breadcrumb: "Reactivity > Watchers > watchEffect", HeadingLevel: 3, Content: "Immediate re-runs.",
+		{Title: "watchEffect", Breadcrumb: "Reactivity > Watchers > watchEffect", HeadingLevel: 3, Depth: 3, Content: "Immediate re-runs.",
 			TokenEstimate: len("Immediate re-runs.") / 4, SortOrder: 2},
 	}
 	assertSections(t, scanSections(t, body), want)
@@ -40,24 +40,25 @@ func TestChunkerNestedHeadings(t *testing.T) {
 func TestChunkerSiblingHeadings(t *testing.T) {
 	body := "# Methods\n\nActions on a resource.\n\n## GET\n\nFetches.\n\n## POST\n\nCreates.\n"
 	want := []ParsedSection{
-		{Title: "Methods", Breadcrumb: "Methods", HeadingLevel: 1, Content: "Actions on a resource.",
+		{Title: "Methods", Breadcrumb: "Methods", HeadingLevel: 1, Depth: 1, Content: "Actions on a resource.",
 			TokenEstimate: len("Actions on a resource.") / 4, SortOrder: 0},
-		{Title: "GET", Breadcrumb: "Methods > GET", HeadingLevel: 2, Content: "Fetches.",
+		{Title: "GET", Breadcrumb: "Methods > GET", HeadingLevel: 2, Depth: 2, Content: "Fetches.",
 			TokenEstimate: len("Fetches.") / 4, SortOrder: 1},
-		{Title: "POST", Breadcrumb: "Methods > POST", HeadingLevel: 2, Content: "Creates.",
+		{Title: "POST", Breadcrumb: "Methods > POST", HeadingLevel: 2, Depth: 2, Content: "Creates.",
 			TokenEstimate: len("Creates.") / 4, SortOrder: 2},
 	}
 	assertSections(t, scanSections(t, body), want)
 }
 
 // A heading may skip levels; it still nests under the nearest shallower
-// ancestor in the stack.
+// ancestor in the stack. Its depth is the real nesting depth (2), not its
+// raw heading level (3).
 func TestChunkerSkippedHeadingLevel(t *testing.T) {
 	body := "# Root\n\nIntro.\n\n### Deep\n\nSkips level two.\n"
 	want := []ParsedSection{
-		{Title: "Root", Breadcrumb: "Root", HeadingLevel: 1, Content: "Intro.",
+		{Title: "Root", Breadcrumb: "Root", HeadingLevel: 1, Depth: 1, Content: "Intro.",
 			TokenEstimate: len("Intro.") / 4, SortOrder: 0},
-		{Title: "Deep", Breadcrumb: "Root > Deep", HeadingLevel: 3, Content: "Skips level two.",
+		{Title: "Deep", Breadcrumb: "Root > Deep", HeadingLevel: 3, Depth: 2, Content: "Skips level two.",
 			TokenEstimate: len("Skips level two.") / 4, SortOrder: 1},
 	}
 	assertSections(t, scanSections(t, body), want)
@@ -66,9 +67,9 @@ func TestChunkerSkippedHeadingLevel(t *testing.T) {
 func TestChunkerHeadingInsideBacktickFence(t *testing.T) {
 	body := "## Before\n\n```python\n# not a heading\n## Inside\n```\n\n## After\n\nTail.\n"
 	want := []ParsedSection{
-		{Title: "Before", Breadcrumb: "Before", HeadingLevel: 2,
+		{Title: "Before", Breadcrumb: "Before", HeadingLevel: 2, Depth: 1,
 			Content: "```python\n# not a heading\n## Inside\n```", SortOrder: 0},
-		{Title: "After", Breadcrumb: "After", HeadingLevel: 2, Content: "Tail.", SortOrder: 1},
+		{Title: "After", Breadcrumb: "After", HeadingLevel: 2, Depth: 1, Content: "Tail.", SortOrder: 1},
 	}
 	for i := range want {
 		want[i].TokenEstimate = len(want[i].Content) / 4
@@ -93,7 +94,7 @@ func TestChunkerHeadingInsideTildeFence(t *testing.T) {
 func TestChunkerMixedFenceStylesStayWhole(t *testing.T) {
 	body := "## Mixed\n\n```python\n~~~ not a closer\n#### fake heading\nStill inside.\n```\n\nTrailing prose.\n"
 	want := []ParsedSection{
-		{Title: "Mixed", Breadcrumb: "Mixed", HeadingLevel: 2,
+		{Title: "Mixed", Breadcrumb: "Mixed", HeadingLevel: 2, Depth: 1,
 			Content:   "```python\n~~~ not a closer\n#### fake heading\nStill inside.\n```\n\nTrailing prose.",
 			SortOrder: 0},
 	}
@@ -104,9 +105,9 @@ func TestChunkerMixedFenceStylesStayWhole(t *testing.T) {
 func TestChunkerLeadingProseBecomesOverview(t *testing.T) {
 	body := "First paragraph.\n\nSecond paragraph.\n\n# First\n\nBody.\n"
 	want := []ParsedSection{
-		{Title: overviewTitle, Breadcrumb: overviewTitle, HeadingLevel: overviewLevel,
+		{Title: overviewTitle, Breadcrumb: overviewTitle, HeadingLevel: overviewLevel, Depth: 1,
 			Content: "First paragraph.\n\nSecond paragraph.", SortOrder: 0},
-		{Title: "First", Breadcrumb: "First", HeadingLevel: 1, Content: "Body.", SortOrder: 1},
+		{Title: "First", Breadcrumb: "First", HeadingLevel: 1, Depth: 1, Content: "Body.", SortOrder: 1},
 	}
 	for i := range want {
 		want[i].TokenEstimate = len(want[i].Content) / 4
@@ -117,7 +118,7 @@ func TestChunkerLeadingProseBecomesOverview(t *testing.T) {
 func TestChunkerNoLeadingProseNoOverview(t *testing.T) {
 	body := "\n\n# Start\n\nBody.\n"
 	want := []ParsedSection{
-		{Title: "Start", Breadcrumb: "Start", HeadingLevel: 1, Content: "Body.",
+		{Title: "Start", Breadcrumb: "Start", HeadingLevel: 1, Depth: 1, Content: "Body.",
 			TokenEstimate: len("Body.") / 4, SortOrder: 0},
 	}
 	assertSections(t, scanSections(t, body), want)
@@ -149,6 +150,25 @@ func TestChunkerTokenEstimate(t *testing.T) {
 	}
 }
 
+// EstimateTokens is the single token heuristic shared by sections and
+// reports: one token per tokenDivisor (4) bytes, empty-safe.
+func TestEstimateTokens(t *testing.T) {
+	tests := []struct {
+		content string
+		want    int
+	}{
+		{"", 0},
+		{"abcdefgh", 2},
+		{"abc", 0},
+		{"abcde", 1},
+	}
+	for _, tt := range tests {
+		if got := EstimateTokens(tt.content); got != tt.want {
+			t.Fatalf("EstimateTokens(%q) = %d, want %d", tt.content, got, tt.want)
+		}
+	}
+}
+
 func TestChunkerIndentedHashIsNotHeading(t *testing.T) {
 	body := "# Real\n\n    # indented code comment\n"
 	got := scanSections(t, body)
@@ -163,7 +183,7 @@ func TestChunkerIndentedHashIsNotHeading(t *testing.T) {
 func TestChunkerClosingSequenceStrippedFromTitle(t *testing.T) {
 	body := "## Heading ###\n\nText.\n"
 	want := []ParsedSection{
-		{Title: "Heading", Breadcrumb: "Heading", HeadingLevel: 2, Content: "Text.",
+		{Title: "Heading", Breadcrumb: "Heading", HeadingLevel: 2, Depth: 1, Content: "Text.",
 			TokenEstimate: len("Text.") / 4, SortOrder: 0},
 	}
 	assertSections(t, scanSections(t, body), want)

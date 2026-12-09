@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,5 +153,45 @@ func TestOpenServerLogWithoutStateDirFallsBackToStderr(t *testing.T) {
 	}
 	if file != nil {
 		t.Errorf("open server log with empty state dir = %v, want nil", file)
+	}
+}
+
+// TestServeAgainstBusyPortFailsWithoutWritingLibraryData exercises the real
+// serve command end to end: RunE resolves the options, opens the runtime
+// state, and then fails when the configured address is already held by the
+// placeholder listener bound below. openDatabase runs before the listener
+// binds, so the db file itself materialises even on this failure; the
+// write-level contract the command must keep is that it stores no data.
+func TestServeAgainstBusyPortFailsWithoutWritingLibraryData(t *testing.T) {
+	base := resolveServeInTempScope(t)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("open placeholder listener: %v", err)
+	}
+	defer listener.Close()
+	busyAddr := listener.Addr().String()
+
+	_, _, err = runCLI(t, "serve", "--addr", busyAddr, "--db", filepath.Join(base, "data", "docs.db"))
+	if err == nil {
+		t.Fatal("serve against an already-bound address must fail")
+	}
+	if code := ExitCode(err); code != ExitFailure {
+		t.Errorf("exit code = %d, want %d (err: %v)", code, ExitFailure, err)
+	}
+	if !strings.Contains(err.Error(), "listen on "+busyAddr) {
+		t.Errorf("serve should fail binding %q, got: %v", busyAddr, err)
+	}
+
+	// The failed run writes nothing: the database holds exactly zero
+	// libraries. openCheckDB keeps the file unmigrated-by-testside, so a
+	// future reorder that skips the open entirely fails loudly here.
+	db := openCheckDB(t, filepath.Join(base, "data", "docs.db"))
+	libraries, err := db.ListLibraries(context.Background(), true)
+	if err != nil {
+		t.Fatalf("list libraries after failed serve: %v", err)
+	}
+	if len(libraries) != 0 {
+		t.Errorf("failed serve must leave the database empty, found %+v", libraries)
 	}
 }

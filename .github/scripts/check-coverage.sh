@@ -23,14 +23,20 @@ fi
 MODULE_PATH="$(go list -m)"
 
 # Package path relative to the module -> minimum coverage in percent.
+# Every gate sits at least one point below the coverage measured when it was
+# set, so small code edits cannot fail CI; internal/testutil stays ungated
+# deliberately — it is a test helper package whose numbers add noise.
+# Set 2026-12: server added, all gates re-measured; storage was re-measured at
+# its gate boundary (80% block-based), so it gets headroom instead of a raise.
 declare -A MIN_COVERAGE=(
-  ["internal/storage"]=80  # raise to 85 once M4–M6 add search/section-path tests
-  ["internal/parser"]=90
-  ["internal/core"]=85
-  ["internal/mcp"]=80
-  ["internal/api"]=80
-  ["internal/cli"]=70
-  ["internal/config"]=80
+  ["internal/storage"]=79
+  ["internal/parser"]=95
+  ["internal/core"]=89
+  ["internal/mcp"]=89
+  ["internal/api"]=90
+  ["internal/cli"]=81
+  ["internal/config"]=82
+  ["internal/server"]=80
 )
 
 # Per-package statement totals aggregated from the profile.

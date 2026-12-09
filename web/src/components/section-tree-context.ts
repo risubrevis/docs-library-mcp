@@ -17,6 +17,7 @@ export interface SectionTreeContext {
   dragOver(section: Section): void
   dragLeave(section: Section): void
   dropOn(target: Section | null): void
+  endDrag(): void
   isDragSource(sectionId: number): boolean
   isDropTarget(sectionId: number): boolean
   isDropForbidden(sectionId: number): boolean
