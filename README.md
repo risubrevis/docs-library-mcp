@@ -4,6 +4,12 @@ A 100% offline local documentation server implementing the [Model Context Protoc
 
 Designed for local and cloud LLMs that need accurate, up-to-date library documentation without hallucinating or relying on stale training data.
 
+## Screenshots
+
+The Web UI is a dark, desktop-first single-page application — app-like shell with a collapsible sidebar, keyboard shortcuts, and a command palette. More page shots live in [`screenshots/`](screenshots/).
+
+![Docs Library — dashboard with the library catalog, tag filters, drag-and-drop reordering, and 20-per-page pagination](screenshots/home-dark.png)
+
 ## Features
 
 - **Single static binary** — Go + `modernc.org/sqlite` (pure-Go, CGO-free cross-compilation). The SPA is embedded via `go:embed`.
