@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Upload } from 'lucide-vue-next'
+import { UploadCloud } from 'lucide-vue-next'
 
 const props = defineProps<{
   disabled?: boolean
@@ -16,6 +16,18 @@ const dragDepth = ref(0)
 // Enter/leave events fire on every child boundary, so a depth counter keeps
 // the highlight stable while the pointer moves across the zone.
 const isDragActive = computed(() => dragDepth.value > 0)
+
+// State classes are swapped as one group so competing border/background
+// utilities never depend on stylesheet order.
+const zoneClasses = computed(() => {
+  if (isDragActive.value) {
+    return 'border-accent bg-accent-soft'
+  }
+  if (props.disabled) {
+    return 'border-border-strong bg-surface-2 opacity-50 cursor-not-allowed'
+  }
+  return 'border-border-strong bg-surface-2 hover:border-accent'
+})
 
 function openFilePicker(): void {
   if (props.disabled) {
@@ -61,10 +73,8 @@ function handleInput(): void {
   <div>
     <button
       type="button"
-      class="flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-10 text-center transition-colors"
-      :class="isDragActive
-        ? 'border-teal-500 bg-teal-50'
-        : 'border-zinc-300 bg-white hover:border-teal-400 hover:bg-teal-50/50'"
+      class="flex w-full flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-6 text-center transition-colors"
+      :class="zoneClasses"
       :disabled="disabled"
       @click="openFilePicker"
       @dragenter.prevent="handleDragEnter"
@@ -72,14 +82,14 @@ function handleInput(): void {
       @dragleave="handleDragLeave"
       @drop="handleDrop"
     >
-      <Upload
-        class="h-8 w-8 transition-colors"
-        :class="isDragActive ? 'text-teal-600' : 'text-zinc-400'"
+      <UploadCloud
+        class="size-5 transition-colors"
+        :class="isDragActive ? 'text-accent' : 'text-muted'"
       />
-      <span class="text-sm font-medium text-zinc-700">
+      <span class="text-[13px] text-muted">
         {{ isDragActive ? 'Drop the files to add them to the batch' : 'Drop markdown files here' }}
       </span>
-      <span class="text-xs text-zinc-500">
+      <span class="text-[11px] text-faint">
         or click to browse — multiple .md files are supported
       </span>
     </button>

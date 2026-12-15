@@ -1,20 +1,25 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   CircleCheck,
   CircleX,
   ClipboardPaste,
   FileUp,
-  Info,
   ListTree,
   Plus,
   Trash2,
   TriangleAlert,
 } from 'lucide-vue-next'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DropZone from '@/components/DropZone.vue'
 import ImportEntryCard from '@/components/ImportEntryCard.vue'
+import UiBanner from '@/components/ui/UiBanner.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiPanel from '@/components/ui/UiPanel.vue'
+import UiTextarea from '@/components/ui/UiTextarea.vue'
 import type { ImportMode } from '@/api/types'
 import { PASTE_DELIMITER, pluralize, useImport } from '@/composables/useImport'
+import { useToast } from '@/composables/useToast'
 
 const {
   entries,
@@ -29,9 +34,12 @@ const {
   addPasted,
   verifyPending,
   importReady,
+  reverify,
   removeEntry,
   clearEntries,
 } = useImport()
+
+const toast = useToast()
 
 const importModes: Array<{ value: ImportMode; label: string; description: string }> = [
   {
@@ -57,6 +65,14 @@ const importModes: Array<{ value: ImportMode; label: string; description: string
 const mode = ref<ImportMode>('create')
 const notice = ref<string | null>(null)
 const pastedContent = ref('')
+const clearConfirmOpen = ref(false)
+
+const verifyingActive = computed(
+  () => entries.value.some((entry) => entry.status === 'verifying'),
+)
+const importingActive = computed(
+  () => entries.value.some((entry) => entry.status === 'importing'),
+)
 
 const markdownExtensions = ['.md', '.markdown']
 
@@ -104,11 +120,31 @@ function handlePasteAdd(): void {
 async function handleVerify(): Promise<void> {
   notice.value = null
   await verifyPending()
+  if (readyCount.value > 0) {
+    toast.info(`${pluralize(readyCount.value, 'document')} ready to import`)
+  }
 }
 
 async function handleImport(): Promise<void> {
   notice.value = null
+  // The import targets exactly the entries that are ready when the action
+  // starts, so the toast reports on that frozen set.
+  const targetIds = new Set(
+    entries.value
+      .filter((entry) => entry.status === 'ready')
+      .map((entry) => entry.id),
+  )
   await importReady(mode.value)
+  const targets = entries.value.filter((entry) => targetIds.has(entry.id))
+  if (targets.length === 0) {
+    return
+  }
+  const failedTargets = targets.filter((entry) => entry.status === 'failed').length
+  if (failedTargets === 0) {
+    toast.success(`Imported ${pluralize(targets.length, 'document')}`)
+  } else {
+    toast.error(`Import failed for ${pluralize(failedTargets, 'document')}`)
+  }
 }
 
 function isMarkdownFile(filename: string): boolean {
@@ -136,177 +172,197 @@ function readTextFile(file: File): Promise<string> {
 </script>
 
 <template>
-  <section class="flex flex-col gap-5">
+  <section class="mx-auto flex w-full max-w-6xl flex-col gap-4 px-8 py-6">
     <header>
-      <h1 class="text-lg font-semibold text-zinc-900">
+      <h1 class="text-lg font-semibold text-fg">
         Bulk import
       </h1>
-      <p class="mt-1 text-sm text-zinc-500">
-        Add markdown documents, verify each one against a dry-run preview, then
-        import the verified batch in one pass.
+      <p class="text-[13px] text-muted">
+        Add markdown documents, verify each one against a dry-run preview,
+        then import the verified batch in one pass.
       </p>
     </header>
 
-    <div
+    <UiBanner
       v-if="error"
-      class="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+      tone="danger"
     >
-      <CircleX class="mt-0.5 h-4 w-4 shrink-0" />
       {{ error }}
-    </div>
+    </UiBanner>
 
-    <DropZone
-      :disabled="isBusy"
-      @select="handleFilesSelected"
-    />
-
-    <section class="rounded-lg border border-zinc-200 bg-white p-4">
-      <div class="flex items-center gap-2">
-        <ClipboardPaste class="h-4 w-4 text-zinc-500" />
-        <h2 class="text-sm font-semibold text-zinc-900">
-          Paste markdown
-        </h2>
+    <UiPanel padded>
+      <template #header>
+        Add documents
+      </template>
+      <div class="flex flex-col gap-4">
+        <DropZone
+          :disabled="isBusy"
+          @select="handleFilesSelected"
+        />
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center gap-2">
+            <ClipboardPaste class="size-4 shrink-0 text-muted" />
+            <p class="text-[13px] font-medium text-fg">
+              Paste markdown
+            </p>
+          </div>
+          <UiTextarea
+            v-model="pastedContent"
+            mono
+            :spellcheck="false"
+            :rows="4"
+            placeholder="Paste a markdown document with YAML front matter (a name field is required)..."
+          />
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p class="text-[12px] text-muted">
+              Separate multiple documents with a
+              <code class="rounded bg-surface-2 px-1 py-0.5 font-mono text-[11px] text-muted">
+                {{ PASTE_DELIMITER }}
+              </code>
+              line.
+            </p>
+            <UiButton
+              variant="secondary"
+              :disabled="isBusy || pastedContent.trim() === ''"
+              @click="handlePasteAdd"
+            >
+              <Plus class="size-4" />
+              Add to list
+            </UiButton>
+          </div>
+        </div>
       </div>
-      <textarea
-        v-model="pastedContent"
-        rows="6"
-        class="mt-3 w-full resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-800 placeholder:text-zinc-400 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-        placeholder="Paste a markdown document with YAML front matter (a name field is required)..."
-        spellcheck="false"
-      />
-      <div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-xs text-zinc-500">
-          Separate multiple documents with a
-          <code class="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[11px]">
-            {{ PASTE_DELIMITER }}
-          </code>
-          line.
-        </p>
-        <button
-          type="button"
-          class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="isBusy || pastedContent.trim() === ''"
-          @click="handlePasteAdd"
-        >
-          <Plus class="h-4 w-4" />
-          Add to list
-        </button>
-      </div>
-    </section>
+    </UiPanel>
 
-    <p
+    <UiBanner
       v-if="notice"
-      class="flex items-start gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-600"
+      tone="info"
+      dismissible
+      @dismiss="notice = null"
     >
-      <Info class="mt-0.5 h-4 w-4 shrink-0 text-teal-600" />
       {{ notice }}
-    </p>
+    </UiBanner>
 
     <section
       v-if="entries.length > 0"
       class="flex flex-col gap-4"
     >
       <div class="flex items-center justify-between">
-        <h2 class="text-sm font-semibold text-zinc-900">
+        <h2 class="text-[13px] font-medium text-fg">
           Documents ({{ entries.length }})
         </h2>
-        <button
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+        <UiButton
+          variant="outline"
+          size="sm"
           :disabled="isBusy"
-          @click="clearEntries"
+          @click="clearConfirmOpen = true"
         >
-          <Trash2 class="h-3.5 w-3.5" />
+          <Trash2 class="size-3.5" />
           Clear list
-        </button>
+        </UiButton>
       </div>
 
       <ImportEntryCard
         v-for="entry in entries"
         :key="entry.id"
         :entry="entry"
+        :busy="isBusy"
         @remove="removeEntry(entry.id)"
+        @reverify="reverify"
       />
 
-      <section class="rounded-lg border border-zinc-200 bg-white p-4">
-        <h2 class="text-sm font-semibold text-zinc-900">
+      <section class="flex flex-col gap-3">
+        <h2 class="text-[13px] font-semibold text-fg">
           Import mode
         </h2>
-        <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <label
             v-for="item in importModes"
             :key="item.value"
-            class="cursor-pointer rounded-lg border p-3 transition-colors"
+            class="flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent/60"
             :class="mode === item.value
-              ? 'border-teal-500 bg-teal-50'
-              : 'border-zinc-200 hover:border-zinc-300'"
+              ? 'border-accent bg-accent-soft'
+              : 'border-border bg-surface hover:bg-hover'"
           >
-            <span class="flex items-center gap-2">
-              <input
-                v-model="mode"
-                type="radio"
-                name="import-mode"
-                :value="item.value"
-                class="h-4 w-4 accent-teal-600"
-              >
-              <span class="text-sm font-medium text-zinc-900">{{ item.label }}</span>
+            <input
+              v-model="mode"
+              type="radio"
+              name="import-mode"
+              :value="item.value"
+              class="sr-only"
+            >
+            <span class="min-w-0">
+              <span class="block text-sm font-medium text-fg">{{ item.label }}</span>
+              <span class="mt-1 block text-[12px] text-muted">{{ item.description }}</span>
             </span>
-            <span class="mt-1 block text-xs text-zinc-500">{{ item.description }}</span>
           </label>
         </div>
         <p
           v-if="mode === 'replace'"
-          class="mt-3 flex items-start gap-1.5 text-xs text-amber-700"
+          class="flex items-start gap-1.5 text-[11px] text-warn-text"
         >
-          <TriangleAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
           Existing libraries with a matching id will be deleted before the
           import runs.
         </p>
       </section>
 
-      <div class="flex flex-col items-start gap-2 sm:flex-row sm:items-center">
-        <button
-          type="button"
-          class="inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="pendingCount === 0 || isBusy"
-          @click="handleVerify"
-        >
-          <ListTree class="h-4 w-4" />
-          Verify {{ pendingCount }} pending
-        </button>
-        <button
-          type="button"
-          class="inline-flex items-center justify-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="importBlockReason !== null"
-          @click="handleImport"
-        >
-          <FileUp class="h-4 w-4" />
-          Import {{ pluralize(readyCount, 'document') }}
-        </button>
-        <p
-          v-if="importBlockReason"
-          class="text-xs text-zinc-500"
-        >
-          {{ importBlockReason }}
-        </p>
-      </div>
-
-      <div
-        v-if="importedCount + failedCount > 0"
-        class="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm"
-      >
-        <span class="flex items-center gap-1.5 font-medium text-teal-700">
-          <CircleCheck class="h-4 w-4" />
-          {{ importedCount }} imported
-        </span>
-        <span
-          v-if="failedCount > 0"
-          class="flex items-center gap-1.5 font-medium text-red-700"
-        >
-          <CircleX class="h-4 w-4" />
-          {{ failedCount }} failed
-        </span>
+      <div class="sticky bottom-4 z-10 flex items-center justify-between gap-4 rounded-lg border border-border bg-surface p-4 shadow-lg">
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <div
+            v-if="importedCount + failedCount > 0"
+            class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted"
+          >
+            <span class="flex items-center gap-1.5 text-accent">
+              <CircleCheck class="size-4" />
+              {{ importedCount }} imported
+            </span>
+            <span
+              v-if="failedCount > 0"
+              class="flex items-center gap-1.5 text-danger"
+            >
+              <CircleX class="size-4" />
+              {{ failedCount }} failed
+            </span>
+          </div>
+          <p
+            v-if="importBlockReason"
+            class="text-[11px] text-warn-text"
+          >
+            {{ importBlockReason }}
+          </p>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <UiButton
+            variant="outline"
+            size="sm"
+            :loading="verifyingActive"
+            :disabled="pendingCount === 0 || isBusy"
+            @click="handleVerify"
+          >
+            <ListTree class="size-4" />
+            Verify {{ pendingCount }} pending
+          </UiButton>
+          <UiButton
+            variant="primary"
+            size="sm"
+            :loading="importingActive"
+            :disabled="importBlockReason !== null"
+            @click="handleImport"
+          >
+            <FileUp class="size-4" />
+            Import {{ pluralize(readyCount, 'document') }}
+          </UiButton>
+        </div>
       </div>
     </section>
+
+    <ConfirmDialog
+      v-model="clearConfirmOpen"
+      danger
+      title="Clear pending list?"
+      :message="`Remove all ${entries.length} documents from the batch? Verified documents are discarded too.`"
+      @confirm="clearEntries"
+    />
   </section>
 </template>

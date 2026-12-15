@@ -1,8 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/risubrevis/docs-library-mcp/internal/core"
 )
@@ -41,6 +45,9 @@ type libraryResponse struct {
 
 type libraryListResponse struct {
 	Libraries []libraryResponse `json:"libraries"`
+	Total     int               `json:"total"`
+	Page      int               `json:"page"`
+	PerPage   int               `json:"per_page"`
 }
 
 func newLibraryResponse(library *core.Library) libraryResponse {
@@ -58,17 +65,110 @@ func newLibraryResponse(library *core.Library) libraryResponse {
 	}
 }
 
+// maxLibraryQueryRunes caps the free-text q parameter of the library list;
+// anything longer is caller misuse, not a search.
+const maxLibraryQueryRunes = 200
+
+// handleListLibraries serves GET /api/libraries with optional q, tag, active,
+// sort, and paging parameters. Without paging parameters the legacy behavior
+// holds: every match returns in manual order and the response reports page 1
+// with per_page 0.
 func (h *Handler) handleListLibraries(w http.ResponseWriter, r *http.Request) {
-	libraries, err := h.libraries.List(r.Context(), r.URL.Query().Get("all") == "true")
+	filter, err := parseLibraryListFilter(r.URL.Query())
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	page, err := h.libraries.ListPage(r.Context(), filter)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	list := make([]libraryResponse, len(libraries))
-	for i := range libraries {
-		list[i] = newLibraryResponse(&libraries[i])
+
+	list := make([]libraryResponse, len(page.Libraries))
+	for i := range page.Libraries {
+		list[i] = newLibraryResponse(&page.Libraries[i])
 	}
-	writeJSON(w, http.StatusOK, libraryListResponse{Libraries: list})
+	writeJSON(w, http.StatusOK, libraryListResponse{
+		Libraries: list,
+		Total:     page.Total,
+		Page:      page.Page,
+		PerPage:   page.PerPage,
+	})
+}
+
+// parseLibraryListFilter binds and validates the GET /api/libraries query
+// parameters. Unknown or out-of-range values become 400s; the accepted
+// enumerations come from the shared core whitelists.
+func parseLibraryListFilter(query url.Values) (core.LibraryPageFilter, error) {
+	filter := core.LibraryPageFilter{
+		NameQuery: query.Get("q"),
+		Tag:       query.Get("tag"),
+	}
+
+	if utf8.RuneCountInString(filter.NameQuery) > maxLibraryQueryRunes {
+		return filter, fmt.Errorf("q accepts at most %d characters", maxLibraryQueryRunes)
+	}
+
+	if query.Has("active") {
+		filter.Active = query.Get("active")
+		if !core.ValidLibraryActiveState(filter.Active) {
+			return filter, fmt.Errorf("unsupported active value %q; expected one of: active, inactive, all", filter.Active)
+		}
+	} else if query.Get("all") == "true" {
+		// Legacy alias kept for compatibility: all=true behaves like active=all.
+		// An explicit active parameter takes precedence.
+		filter.Active = core.LibraryAllStates
+	}
+
+	if query.Has("sort") {
+		filter.Sort = query.Get("sort")
+		if !core.ValidLibrarySort(filter.Sort) {
+			return filter, fmt.Errorf("unsupported sort value %q; expected one of: manual, name, -name, created, -created, sections, -sections", filter.Sort)
+		}
+	}
+
+	page, pageGiven, err := parseQueryIntParam(query, "page")
+	if err != nil {
+		return filter, err
+	}
+	perPage, perPageGiven, err := parseQueryIntParam(query, "per_page")
+	if err != nil {
+		return filter, err
+	}
+
+	if !pageGiven && !perPageGiven {
+		// Neither parameter present: unpaginated legacy listing.
+		filter.Page, filter.PerPage = 1, 0
+		return filter, nil
+	}
+	// A requested page window defaults its size and clamps both bounds; the
+	// core layer re-validates, this just turns query text into sane values.
+	if page < 1 {
+		page = 1
+	}
+	if perPage < 1 {
+		perPage = core.DefaultLibraryPerPage
+	}
+	if perPage > core.MaxLibraryPerPage {
+		perPage = core.MaxLibraryPerPage
+	}
+	filter.Page, filter.PerPage = page, perPage
+	return filter, nil
+}
+
+// parseQueryIntParam reads an optional integer query parameter, reporting
+// whether it was present. Any present value must parse as an integer or the
+// request is rejected.
+func parseQueryIntParam(query url.Values, name string) (int, bool, error) {
+	if !query.Has(name) {
+		return 0, false, nil
+	}
+	value, err := strconv.Atoi(query.Get(name))
+	if err != nil {
+		return 0, true, fmt.Errorf("%s must be an integer", name)
+	}
+	return value, true, nil
 }
 
 func (h *Handler) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {

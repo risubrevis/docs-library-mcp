@@ -14,7 +14,7 @@ const html = computed(() => renderMarkdown(props.text))
       reaches v-html: scripts, event handlers, and unsafe URL schemes are
       removed, and fenced code is highlighted. -->
   <div
-    class="markdown-view text-sm leading-relaxed text-zinc-700"
+    class="markdown-view"
     v-html="html"
   />
 </template>
@@ -23,6 +23,10 @@ const html = computed(() => renderMarkdown(props.text))
 /* Scoped SFC styles are compiled as a separate CSS module, so the Tailwind
    v4 theme must be referenced before @apply can resolve utilities here. */
 @reference "../assets/main.css";
+
+.markdown-view {
+  @apply text-sm leading-relaxed text-fg/90;
+}
 
 .markdown-view :deep(p),
 .markdown-view :deep(ul),
@@ -43,38 +47,40 @@ const html = computed(() => renderMarkdown(props.text))
 }
 
 .markdown-view :deep(h1) {
-  @apply mb-2 mt-5 text-[1.05rem] font-semibold tracking-tight text-zinc-900;
+  @apply mb-2 mt-5 text-[1.05rem] font-semibold tracking-tight text-fg;
 }
 
 .markdown-view :deep(h2) {
-  @apply mb-2 mt-5 text-base font-semibold text-zinc-900;
+  @apply mb-2 mt-5 text-base font-semibold text-fg;
 }
 
 .markdown-view :deep(h3),
 .markdown-view :deep(h4),
 .markdown-view :deep(h5),
 .markdown-view :deep(h6) {
-  @apply mb-1.5 mt-4 text-sm font-semibold text-zinc-900;
+  @apply mb-1.5 mt-4 text-sm font-semibold text-fg;
 }
 
 .markdown-view :deep(strong) {
-  @apply font-semibold text-zinc-900;
+  @apply font-semibold text-fg;
 }
 
 .markdown-view :deep(a) {
-  @apply font-medium text-teal-700 underline decoration-teal-300 decoration-1 underline-offset-2 transition-colors hover:text-teal-800;
+  @apply font-medium text-accent-text underline decoration-accent/40 decoration-1 underline-offset-2 transition-colors hover:decoration-accent;
 }
 
 .markdown-view :deep(code) {
-  @apply rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.85em] text-teal-700;
+  @apply rounded bg-accent-soft px-1 py-0.5 font-mono text-[0.85em] text-accent-text;
 }
 
 .markdown-view :deep(pre) {
-  @apply overflow-x-auto rounded-md bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100;
+  @apply overflow-x-auto rounded-md bg-code-bg p-3 font-mono text-xs leading-relaxed text-code-fg;
 }
 
+/* The pre-code rule also neutralizes the light `.hljs` background shipped by
+   github.css so the dark code surface keeps its own contrast. */
 .markdown-view :deep(pre code) {
-  @apply bg-transparent p-0 text-xs text-zinc-100;
+  @apply bg-transparent p-0 text-xs text-code-fg;
 }
 
 .markdown-view :deep(ul) {
@@ -86,11 +92,11 @@ const html = computed(() => renderMarkdown(props.text))
 }
 
 .markdown-view :deep(blockquote) {
-  @apply border-l-2 border-teal-600 pl-3 italic text-zinc-500;
+  @apply border-l-2 border-accent pl-3 italic text-muted;
 }
 
 .markdown-view :deep(hr) {
-  @apply border-t border-zinc-200;
+  @apply border-t border-border;
 }
 
 .markdown-view :deep(table) {
@@ -98,10 +104,10 @@ const html = computed(() => renderMarkdown(props.text))
 }
 
 .markdown-view :deep(th) {
-  @apply border border-zinc-200 bg-zinc-50 px-2 py-1 text-left font-semibold text-zinc-900;
+  @apply border border-border bg-surface-2 px-2 py-1 text-left font-semibold text-fg;
 }
 
 .markdown-view :deep(td) {
-  @apply border border-zinc-200 px-2 py-1 align-top;
+  @apply border border-border px-2 py-1 align-top;
 }
 </style>

@@ -421,7 +421,7 @@ func TestSearchClampsLimit(t *testing.T) {
 		t.Fatalf("search with oversized limit: %v (clamping must not error)", err)
 	}
 	if len(results) != 6 {
-		t.Fatalf("len(results) = %d, want 6 (clamped to max 10, returning all matches)", len(results))
+		t.Fatalf("len(results) = %d, want 6 (clamped to max 20, returning all matches)", len(results))
 	}
 }
 

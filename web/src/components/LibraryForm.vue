@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Loader2, X } from 'lucide-vue-next'
+import { computed, ref, useId, watch } from 'vue'
+import UiBanner from './ui/UiBanner.vue'
+import UiButton from './ui/UiButton.vue'
+import UiInput from './ui/UiInput.vue'
+import UiModal from './ui/UiModal.vue'
 import type { Library, LibraryInput } from '@/api/types'
 
 const props = defineProps<{
@@ -15,6 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const isCreate = computed(() => props.library === null || props.library === undefined)
+const isSubmitting = computed(() => props.submitting === true)
 
 const name = ref(props.library?.name ?? '')
 const version = ref(props.library?.version ?? '')
@@ -24,6 +28,18 @@ const validationError = ref<string | null>(null)
 
 const activeError = computed(() => validationError.value ?? props.error ?? null)
 const submitLabel = computed(() => (isCreate.value ? 'Create' : 'Save changes'))
+
+// The form lives inside a UiModal it does not own: every close path (Escape,
+// backdrop, Cancel button) collapses the model, and that transition surfaces
+// as `cancel` so parents close cleanly.
+const open = ref(true)
+watch(open, (value) => {
+  if (!value) {
+    emit('cancel')
+  }
+})
+
+const descriptionId = useId()
 
 function parseTags(raw: string): string[] {
   const seen = new Set<string>()
@@ -56,101 +72,72 @@ function submit(): void {
 }
 
 function cancel(): void {
-  emit('cancel')
+  open.value = false
 }
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/50 p-4"
-      @click.self="cancel"
+  <UiModal
+    v-model="open"
+    size="sm"
+    :title="isCreate ? 'New library' : 'Edit library'"
+    :disable-close="isSubmitting"
+  >
+    <form
+      class="space-y-3 px-5 py-4"
+      @submit.prevent="submit"
     >
-      <div class="w-full max-w-md rounded-lg bg-white shadow-xl">
-        <div class="flex items-center justify-between border-b border-zinc-200 px-4 py-3">
-          <h2 class="text-sm font-semibold text-zinc-900">
-            {{ isCreate ? 'New library' : 'Edit library' }}
-          </h2>
-          <button
-            type="button"
-            class="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-600"
-            aria-label="Close"
-            @click="cancel"
-          >
-            <X class="h-4 w-4" />
-          </button>
-        </div>
-        <form
-          class="space-y-3 px-4 py-3"
-          @submit.prevent="submit"
+      <UiInput
+        v-model="name"
+        label="Name"
+        autofocus
+      />
+      <UiInput
+        v-model="version"
+        label="Version"
+        placeholder="e.g. 2.1.0"
+      />
+      <div>
+        <label
+          :for="descriptionId"
+          class="mb-1 block text-[13px] font-medium text-muted"
         >
-          <label class="block">
-            <span class="text-xs font-medium text-zinc-500">Name</span>
-            <input
-              v-model="name"
-              type="text"
-              autofocus
-              class="mt-1 w-full rounded-md border border-zinc-300 px-2.5 py-1.5 text-sm transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-              :class="{ 'border-red-300': validationError !== null }"
-            >
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-zinc-500">Version</span>
-            <input
-              v-model="version"
-              type="text"
-              placeholder="e.g. 2.1.0"
-              class="mt-1 w-full rounded-md border border-zinc-300 px-2.5 py-1.5 text-sm transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-            >
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-zinc-500">Description</span>
-            <textarea
-              v-model="description"
-              rows="2"
-              class="mt-1 w-full resize-none rounded-md border border-zinc-300 px-2.5 py-1.5 text-sm transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-            />
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-zinc-500">Tags</span>
-            <input
-              v-model="tags"
-              type="text"
-              placeholder="frontend, framework"
-              class="mt-1 w-full rounded-md border border-zinc-300 px-2.5 py-1.5 text-sm transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-            >
-            <span class="mt-1 block text-[11px] text-zinc-400">
-              Comma-separated, duplicates are ignored.
-            </span>
-          </label>
-          <div
-            v-if="activeError !== null"
-            class="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700"
-          >
-            {{ activeError }}
-          </div>
-          <div class="flex items-center justify-end gap-2 border-t border-zinc-200 pt-3">
-            <button
-              type="button"
-              class="rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-              @click="cancel"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              :disabled="submitting"
-              class="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Loader2
-                v-if="submitting"
-                class="h-4 w-4 animate-spin"
-              />
-              {{ submitLabel }}
-            </button>
-          </div>
-        </form>
+          Description
+        </label>
+        <textarea
+          :id="descriptionId"
+          v-model="description"
+          rows="2"
+          class="w-full resize-none rounded-md border border-border bg-surface px-3 py-2 text-sm text-fg transition-colors placeholder:text-faint focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+        />
       </div>
-    </div>
-  </Teleport>
+      <UiInput
+        v-model="tags"
+        label="Tags"
+        placeholder="frontend, framework"
+        hint="Comma-separated, duplicates are ignored."
+      />
+      <UiBanner
+        v-if="activeError !== null"
+        tone="danger"
+      >
+        {{ activeError }}
+      </UiBanner>
+      <div class="flex items-center justify-end gap-2 border-t border-border pt-3">
+        <UiButton
+          variant="ghost"
+          @click="cancel"
+        >
+          Cancel
+        </UiButton>
+        <UiButton
+          variant="primary"
+          type="submit"
+          :loading="isSubmitting"
+        >
+          {{ submitLabel }}
+        </UiButton>
+      </div>
+    </form>
+  </UiModal>
 </template>

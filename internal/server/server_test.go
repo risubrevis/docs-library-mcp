@@ -15,7 +15,9 @@ import (
 )
 
 const (
-	embeddedIndexMarker = "docs-library-mcp"
+	// Structural vite-index markers: a module script boots the SPA and the app
+	// root div mounts it. Both survive cosmetic rewrites (titles, app name).
+	embeddedIndexMarker = `<script type="module"`
 	spaAppMarker        = `<div id="app">`
 )
 

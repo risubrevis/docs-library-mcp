@@ -5,7 +5,7 @@ import {
   splitPastedDocuments,
   useImport,
 } from './useImport'
-import type { VerifyResponse, VerifySection } from '@/api/types'
+import type { ImportResult, VerifyResponse, VerifySection } from '@/api/types'
 
 const apiMock = vi.hoisted(() => ({
   verifyImport: vi.fn(),
@@ -256,5 +256,109 @@ describe('useImport bulk session', () => {
 
     expect(importStore.entries.value).toHaveLength(0)
     expect(importStore.readyCount.value).toBe(0)
+  })
+})
+
+describe('useImport reverify', () => {
+  it('lands a failed verification request on failed with verifyFailure set', async () => {
+    apiMock.verifyImport.mockRejectedValue(new Error('Cannot reach the server.'))
+    const importStore = useImport()
+    importStore.addPasted('# Retry me')
+
+    await importStore.verifyPending()
+
+    const [entry] = importStore.entries.value
+    expect(entry.status).toBe('invalid')
+    expect(entry.verifyFailure).toBe('Cannot reach the server.')
+
+    let failReverify: ((cause: Error) => void) | undefined
+    apiMock.verifyImport.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          failReverify = reject
+        }),
+    )
+    const run = importStore.reverify(entry.id)
+    expect(entry.status).toBe('verifying')
+    expect(entry.verifyFailure).toBeNull()
+
+    failReverify?.(new Error('Cannot reach the server.'))
+    await run
+
+    expect(entry.status).toBe('failed')
+    expect(entry.verifyFailure).toBe('Cannot reach the server.')
+    expect(entry.report).toBeNull()
+  })
+
+  it('re-verifies a failed entry to ready without touching other entries', async () => {
+    apiMock.verifyImport
+      .mockRejectedValueOnce(new Error('Cannot reach the server.'))
+      .mockResolvedValue(report)
+    const importStore = useImport()
+    importStore.addPasted('# First')
+    importStore.addPasted('# Second')
+
+    await importStore.verifyPending()
+
+    const [first, second] = importStore.entries.value
+    expect(first.status).toBe('invalid')
+    expect(second.status).toBe('ready')
+    const secondSnapshot = { ...second }
+
+    await importStore.reverify(first.id)
+
+    expect(apiMock.verifyImport).toHaveBeenLastCalledWith(
+      first.content,
+      first.filename,
+    )
+    expect(first.status).toBe('ready')
+    expect(first.report).toEqual(report)
+    expect(first.verifyFailure).toBeNull()
+    expect({ ...second }).toEqual(secondSnapshot)
+  })
+
+  it('is a no-op while the session is busy', async () => {
+    apiMock.verifyImport.mockResolvedValue(report)
+    const importStore = useImport()
+    importStore.addPasted('# Only')
+
+    await importStore.verifyPending()
+
+    const [entry] = importStore.entries.value
+    let releaseImport: ((result: ImportResult) => void) | undefined
+    apiMock.importLibrary.mockImplementation(
+      () =>
+        new Promise<ImportResult>((resolve) => {
+          releaseImport = resolve
+        }),
+    )
+    const run = importStore.importReady('create')
+    expect(entry.status).toBe('importing')
+
+    await importStore.reverify(entry.id)
+
+    expect(apiMock.verifyImport).toHaveBeenCalledTimes(1)
+    expect(entry.status).toBe('importing')
+
+    releaseImport?.({
+      library_id: 'only-1-0-0',
+      section_count: 1,
+      warnings: [],
+      replaced: false,
+    })
+    await run
+
+    expect(entry.status).toBe('imported')
+  })
+
+  it('ignores reverify for an unknown entry id', async () => {
+    apiMock.verifyImport.mockResolvedValue(report)
+    const importStore = useImport()
+    importStore.addPasted('# Solo')
+
+    await importStore.reverify(999)
+
+    expect(apiMock.verifyImport).not.toHaveBeenCalled()
+    expect(importStore.entries.value[0]?.status).toBe('pending')
   })
 })

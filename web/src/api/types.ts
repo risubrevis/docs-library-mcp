@@ -11,6 +11,43 @@ export interface Library {
   updated_at: string
 }
 
+// Mirrors the GET /api/libraries paging contract: the unpaginated legacy mode
+// triggers only when the request carries NEITHER `page` NOR `per_page`; an
+// explicit `per_page=0` (or any value below 1) alongside a `page` is treated
+// as the default page size of 20 instead. `total` is the absolute match count
+// and ignores page/per_page.
+export interface LibraryListEnvelope {
+  libraries: Library[]
+  total: number
+  page: number
+  per_page: number
+}
+
+// Single source of truth for the listing filters, shared by the toolbar
+// models, the composable state, and LibraryListParams below.
+export type LibraryActiveFilter = 'active' | 'inactive' | 'all'
+
+export type LibrarySort =
+  | 'manual'
+  | 'name'
+  | '-name'
+  | 'created'
+  | '-created'
+  | 'sections'
+  | '-sections'
+
+// Mirrors the GET /api/libraries query contract. Empty or undefined values are
+// omitted from the built query string by the API client. Omitting both `page`
+// and `perPage` requests the server's legacy unpaginated mode.
+export interface LibraryListParams {
+  q?: string
+  active?: LibraryActiveFilter
+  tag?: string
+  sort?: LibrarySort
+  page?: number
+  perPage?: number
+}
+
 export interface LibraryInput {
   name?: string
   version?: string
@@ -67,6 +104,10 @@ export interface SearchResponse {
   total_found: number
   truncated: boolean
   markdown: string
+  // Absolute-count basis for offset paging: total_found is independent of the
+  // requested offset, and the offset is echoed so clients can verify the
+  // window they received. Older responses omit the echo.
+  offset?: number
   // Optional budget policy echoed by the server; older responses omit it.
   limits?: SearchLimits
 }

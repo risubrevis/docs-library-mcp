@@ -47,7 +47,7 @@ Sections MUST form a tree in which each section either has a parent section or i
 - **THEN** all of its descendant sections are deleted as well
 
 ### Requirement: Strict ordering of libraries and sections
-Libraries and sections SHALL each carry an explicit integer display order, and the system MUST keep that ordering consistent with unique, strictly ordered positions after every change. Management interfaces MUST be able to reorder records (for example by drag-and-drop) and have the new order persist for subsequent listings.
+Libraries and sections SHALL each carry an explicit integer display order, and the system MUST keep that ordering consistent with unique, strictly ordered positions after every change. Management interfaces MUST be able to reorder records (for example by drag-and-drop) and have the new order persist for subsequent listings. Library listings MUST additionally support filtering by free text and exact tag, ordering by name, creation time, or active-section count in either direction, and a bounded page window that reports the absolute count of matching rows.
 
 #### Scenario: Reordering a section keeps sibling order consistent
 - **WHEN** a section is moved to a different position among its siblings
@@ -56,6 +56,10 @@ Libraries and sections SHALL each carry an explicit integer display order, and t
 #### Scenario: Reordering a library persists
 - **WHEN** libraries are reordered through a management interface
 - **THEN** the new display order is stored and reflected in subsequent library listings
+
+#### Scenario: Filtered, sorted, and paged library views
+- **WHEN** a library listing requests matching by free text or exact tag, a supported ordering by manual position, name, creation time, or active-section count (ascending or descending, with a deterministic tie-break), or a page window
+- **THEN** storage returns exactly the matching rows in the requested order and reports the absolute count of matching rows, independent of the page window; free-text matching and the name tie-break compare case-insensitively for ASCII letters A-Z/a-z only (SQLite LOWER() semantics)
 
 ### Requirement: Token estimates for context budgeting
 Every section SHALL store a token estimate approximating the number of tokens its content occupies, and that estimate MUST be recalculated whenever the section's content changes, so consumers can control context window usage before fetching documentation.
@@ -95,7 +99,7 @@ Full-text search over section titles, breadcrumbs, and content MUST consider onl
 - **THEN** that section is not returned
 
 ### Requirement: Relevance-ranked search results
-Search results SHALL be ranked by textual relevance using BM25 ranking so that the best-matching sections come first, and each result SHALL identify its library and section so consumers can retrieve the full documentation.
+Search results SHALL be ranked by textual relevance using BM25 ranking so that the best-matching sections come first, and each result SHALL identify its library and section so consumers can retrieve the full documentation. Search MUST support skipping ranked results with an offset while the reported total stays the absolute match count for the same filter.
 
 #### Scenario: Results ordered by descending relevance
 - **WHEN** a query matches multiple sections with differing match strengths
@@ -104,6 +108,10 @@ Search results SHALL be ranked by textual relevance using BM25 ranking so that t
 #### Scenario: Results identify their origin
 - **WHEN** a search returns a match
 - **THEN** the result identifies the library and the section it originated from
+
+#### Scenario: Offset paging leaves the total absolute
+- **WHEN** a search is executed with an offset over the ranked results
+- **THEN** the returned page starts at the ranked position given by the offset and the reported total remains the absolute match count, independent of the offset and page size
 
 ### Requirement: Search index stays synchronized
 The search index MUST remain consistent with stored sections: creating, updating, or deleting a section SHALL be reflected in subsequent search results without any manual reindexing step.

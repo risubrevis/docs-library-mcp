@@ -5,6 +5,8 @@ import type {
   ImportResult,
   Library,
   LibraryInput,
+  LibraryListEnvelope,
+  LibraryListParams,
   SearchResponse,
   Section,
   SectionInput,
@@ -134,14 +136,36 @@ export class ApiClient {
     this.fetchFn = fetchFn
   }
 
-  async listLibraries(all = false): Promise<Library[]> {
-    const suffix = all ? '?all=true' : ''
-    const body = await requestJson<ListEnvelope<Library>>(
+  // Builds the GET /api/libraries query string: values are percent-encoded via
+  // URLSearchParams and empty or undefined entries are skipped entirely, so
+  // the server defaults apply to omitted filters.
+  async listLibrariesPage(
+    params: LibraryListParams = {},
+  ): Promise<LibraryListEnvelope> {
+    const query = new URLSearchParams()
+    const setText = (key: string, value: string | undefined): void => {
+      if (value !== undefined && value.trim() !== '') {
+        query.set(key, value.trim())
+      }
+    }
+    const setInt = (key: string, value: number | undefined): void => {
+      if (value !== undefined && Number.isInteger(value)) {
+        query.set(key, String(value))
+      }
+    }
+    setText('q', params.q)
+    setText('active', params.active)
+    setText('tag', params.tag)
+    setText('sort', params.sort)
+    setInt('page', params.page)
+    setInt('per_page', params.perPage)
+    const suffix = query.size === 0 ? '' : `?${query.toString()}`
+    const body = await requestJson<LibraryListEnvelope>(
       `/api/libraries${suffix}`,
       {},
       this.fetchFn,
     )
-    return body?.libraries ?? []
+    return body ?? { libraries: [], total: 0, page: 1, per_page: 0 }
   }
 
   async getLibrary(id: string): Promise<Library> {
@@ -332,18 +356,22 @@ export class ApiClient {
     query: string,
     limit?: number,
     maxChars?: number,
+    offset?: number,
   ): Promise<SearchResponse> {
+    const body: Record<string, unknown> = {
+      library_id: libraryId,
+      query,
+      limit: limit ?? 0,
+      max_chars: maxChars ?? 0,
+    }
+    // The offset is omitted for the first page so older servers that only
+    // expect the four-field request keep working unchanged.
+    if (offset !== undefined && offset > 0) {
+      body.offset = Math.floor(offset)
+    }
     const report = await requestJson<SearchResponse>(
       '/api/search',
-      {
-        method: 'POST',
-        body: {
-          library_id: libraryId,
-          query,
-          limit: limit ?? 0,
-          max_chars: maxChars ?? 0,
-        },
-      },
+      { method: 'POST', body },
       this.fetchFn,
     )
     return requireValue(report, 'search response')

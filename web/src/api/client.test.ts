@@ -48,20 +48,68 @@ function clientWith(response: Response): { client: ApiClient; fetchMock: ReturnT
 
 describe('ApiClient request building', () => {
   it('lists libraries through the wrapped libraries envelope', async () => {
-    const { client, fetchMock } = clientWith(jsonResponse(200, { libraries: [library] }))
+    const { client, fetchMock } = clientWith(
+      jsonResponse(200, { libraries: [library], total: 1, page: 1, per_page: 25 }),
+    )
 
-    await expect(client.listLibraries()).resolves.toEqual([library])
+    await expect(client.listLibrariesPage()).resolves.toEqual({
+      libraries: [library],
+      total: 1,
+      page: 1,
+      per_page: 25,
+    })
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/libraries',
       expect.objectContaining({ method: 'GET' }),
     )
   })
 
-  it('requests inactive libraries with the all query flag', async () => {
-    const { client, fetchMock } = clientWith(jsonResponse(200, { libraries: [] }))
+  it('builds the listing query string from the given params', async () => {
+    const { client, fetchMock } = clientWith(
+      jsonResponse(200, { libraries: [], total: 0, page: 2, per_page: 25 }),
+    )
 
-    await expect(client.listLibraries(true)).resolves.toEqual([])
-    expect(fetchMock).toHaveBeenCalledWith('/api/libraries?all=true', expect.anything())
+    await client.listLibrariesPage({
+      q: 'vue guide',
+      active: 'inactive',
+      tag: 'tag a',
+      sort: '-name',
+      page: 2,
+      perPage: 25,
+    })
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/api/libraries?q=vue+guide&active=inactive&tag=tag+a&sort=-name&page=2&per_page=25',
+    )
+  })
+
+  it('skips empty listing params so server defaults apply', async () => {
+    const { client, fetchMock } = clientWith(
+      jsonResponse(200, { libraries: [], total: 0, page: 1, per_page: 0 }),
+    )
+
+    await client.listLibrariesPage({ q: '   ', active: 'all', tag: undefined, sort: 'manual' })
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/libraries?active=all&sort=manual')
+  })
+
+  // The server's legacy unpaginated mode triggers only when the query carries
+  // NEITHER page nor per_page: encoding per_page=0 would be clamped to the
+  // default page size of 20 instead.
+  it('omits page and per_page for the unpaginated listing', async () => {
+    const { client, fetchMock } = clientWith(
+      jsonResponse(200, { libraries: [library], total: 1, page: 1, per_page: 0 }),
+    )
+
+    await client.listLibrariesPage({})
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/libraries')
+  })
+
+  it('sends exactly the two params of the full manual-order listing', async () => {
+    const { client, fetchMock } = clientWith(
+      jsonResponse(200, { libraries: [library], total: 1, page: 1, per_page: 0 }),
+    )
+
+    await client.listLibrariesPage({ active: 'all', sort: 'manual' })
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/libraries?active=all&sort=manual')
   })
 
   it('posts JSON bodies with the JSON content type', async () => {
@@ -195,7 +243,7 @@ describe('ApiClient request building', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/libraries/vue-guide/export')
   })
 
-  it('searches with the encoded budget body', async () => {
+  it('searches with the encoded budget body and omits the first-page offset', async () => {
     const { client, fetchMock } = clientWith(
       jsonResponse(200, { results: [], total_found: 0, truncated: false, markdown: '' }),
     )
@@ -208,6 +256,40 @@ describe('ApiClient request building', () => {
       query: 'ref',
       limit: 3,
       max_chars: 2000,
+    })
+  })
+
+  it('sends the search offset only when it advances past the first window', async () => {
+    const first = clientWith(jsonResponse(200, { results: [], total_found: 0, truncated: false, markdown: '' }))
+    await first.client.search('vue-guide', 'ref', 3, 2000, 6)
+    const [, init] = first.fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({
+      library_id: 'vue-guide',
+      query: 'ref',
+      limit: 3,
+      max_chars: 2000,
+      offset: 6,
+    })
+
+    // A zero offset reuses the legacy four-field request shape.
+    const second = clientWith(jsonResponse(200, { results: [], total_found: 0, truncated: false, markdown: '' }))
+    await second.client.search('vue-guide', 'ref', 3, 2000, 0)
+    const [, zeroInit] = second.fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(zeroInit.body as string)).not.toHaveProperty('offset')
+  })
+
+  it('searches the global mode with an empty library id', async () => {
+    const { client, fetchMock } = clientWith(
+      jsonResponse(200, { results: [], total_found: 0, truncated: false, markdown: '' }),
+    )
+
+    await client.search('', 'ref', 5, 6000)
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({
+      library_id: '',
+      query: 'ref',
+      limit: 5,
+      max_chars: 6000,
     })
   })
 })
@@ -246,7 +328,7 @@ describe('ApiClient error mapping', () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError('network down'))
     const client = new ApiClient(fetchMock as unknown as typeof fetch)
 
-    await expect(client.listLibraries()).rejects.toThrow('Cannot reach the server')
+    await expect(client.listLibrariesPage()).rejects.toThrow('Cannot reach the server')
   })
 
   it('propagates the server error body for failed single-file imports', async () => {

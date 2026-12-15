@@ -2,6 +2,7 @@
 import { computed, provide, ref, watch } from 'vue'
 import { ListTree } from 'lucide-vue-next'
 import SectionTreeItem from './SectionTreeItem.vue'
+import UiEmptyState from './ui/UiEmptyState.vue'
 import { SECTION_TREE_CONTEXT } from './section-tree-context'
 import type { SectionTreeContext } from './section-tree-context'
 import type { Section } from '@/api/types'
@@ -137,16 +138,12 @@ provide(SECTION_TREE_CONTEXT, treeContext)
 
 <template>
   <div class="flex flex-col">
-    <p
+    <UiEmptyState
       v-if="nodes.length === 0"
-      class="flex flex-col items-center gap-2 px-4 py-10 text-center"
-    >
-      <ListTree class="h-8 w-8 text-zinc-300" />
-      <span class="text-sm font-medium text-zinc-600">No sections yet</span>
-      <span class="text-xs text-zinc-400">
-        Create the first section with the button above.
-      </span>
-    </p>
+      title="No sections yet"
+      description="Create the first section with the button above."
+      :icon="ListTree"
+    />
     <template v-else>
       <ul
         role="tree"
@@ -161,7 +158,7 @@ provide(SECTION_TREE_CONTEXT, treeContext)
       </ul>
       <div
         v-if="isDragging"
-        class="m-2 rounded-md border border-dashed border-teal-500 bg-teal-50 px-3 py-2 text-center text-xs font-medium text-teal-700"
+        class="m-2 rounded-md border border-dashed border-accent bg-accent-soft px-3 py-2 text-center text-xs font-medium text-accent-text"
         @dragover.prevent="dropTargetId = null"
         @drop.prevent="treeContext.dropOn(null)"
       >

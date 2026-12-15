@@ -15,9 +15,10 @@ func TestNormalizeLimit(t *testing.T) {
 		{"zero gets default", 0, 5},
 		{"negative gets default", -1, 5},
 		{"default passthrough", 5, 5},
-		{"maximum passthrough", 10, 10},
-		{"above maximum clamped", 11, 10},
-		{"far above maximum clamped", 100, 10},
+		{"below maximum passthrough", 10, 10},
+		{"maximum passthrough", 20, 20},
+		{"above maximum clamped", 21, 20},
+		{"far above maximum clamped", 100, 20},
 	}
 
 	for _, tt := range tests {

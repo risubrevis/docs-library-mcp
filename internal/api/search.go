@@ -8,12 +8,14 @@ import (
 
 // searchRequest binds the SPA playground and MCP-parity search call. Empty
 // library_id searches every active library; a zero limit or max_chars falls
-// back to the shared default budget policy (design D7).
+// back to the shared default budget policy, and a zero or missing offset
+// keeps the unpaginated behavior (design D7).
 type searchRequest struct {
 	LibraryID string `json:"library_id"`
 	Query     string `json:"query"`
 	Limit     int    `json:"limit"`
 	MaxChars  int    `json:"max_chars"`
+	Offset    int    `json:"offset"`
 }
 
 // searchLimitsResponse publishes the D7 budget policy from the same shared
@@ -31,6 +33,9 @@ type searchResponse struct {
 	Truncated  bool                   `json:"truncated"`
 	Markdown   string                 `json:"markdown"`
 	Limits     searchLimitsResponse   `json:"limits"`
+	// Offset echoes the applied (clamped) offset so clients can page by
+	// advancing it; total_found stays the absolute match count.
+	Offset int `json:"offset"`
 }
 
 type searchResultResponse struct {
@@ -53,6 +58,7 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	budgeted, err := h.search.SearchBudgeted(r.Context(), req.LibraryID, req.Query, core.BudgetOptions{
 		Limit:    req.Limit,
 		MaxChars: req.MaxChars,
+		Offset:   req.Offset,
 	})
 	if err != nil {
 		writeDomainError(w, err)
@@ -77,6 +83,7 @@ func newSearchResponse(budgeted *core.BudgetResult) searchResponse {
 	return searchResponse{
 		Results:    results,
 		TotalFound: budgeted.TotalFound,
+		Offset:     budgeted.Offset,
 		Truncated:  budgeted.Truncated,
 		Markdown:   budgeted.RenderedMarkdown,
 		Limits: searchLimitsResponse{ // adopted by the SPA (useSearch.ts)

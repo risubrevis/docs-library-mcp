@@ -181,6 +181,26 @@ export function useImport() {
     )
   }
 
+  // Single apply step shared by the batch (verifyPending) and re-verify
+  // (reverify) paths so both land identical outcome transitions: a parsed
+  // report sets `report` and resolves to 'ready' | 'invalid', while a failed
+  // request sets `verifyFailure` and lands on `failureStatus` ('invalid' for
+  // the batch, which keeps the import blocked; 'failed' for a manual
+  // re-verify attempt).
+  function applyVerifiedOutcome(
+    outcome: VerifiedOutcome,
+    failureStatus: ImportEntryStatus,
+  ): void {
+    outcome.entry.report = outcome.report
+    outcome.entry.verifyFailure = outcome.failure
+    if (outcome.failure !== null) {
+      outcome.entry.status = failureStatus
+    } else {
+      outcome.entry.status =
+        outcome.report?.ok === true ? 'ready' : 'invalid'
+    }
+  }
+
   async function verifyPending(): Promise<void> {
     const targets = entries.value.filter((entry) => entry.status === 'pending')
     if (targets.length === 0) {
@@ -194,10 +214,7 @@ export function useImport() {
       Promise.all(targets.map((entry) => verifyEntry(entry))),
     )
     for (const outcome of verified ?? []) {
-      outcome.entry.report = outcome.report
-      outcome.entry.verifyFailure = outcome.failure
-      outcome.entry.status =
-        outcome.report?.ok === true ? 'ready' : 'invalid'
+      applyVerifiedOutcome(outcome, 'invalid')
     }
   }
 
@@ -222,6 +239,26 @@ export function useImport() {
       outcome.entry.result = outcome.result
       outcome.entry.importFailure = outcome.failure
       outcome.entry.status = outcome.result === null ? 'failed' : 'imported'
+    }
+  }
+
+  // Manual retry of the verification step for one settled entry (the path for
+  // an entry that failed to verify, since the session cannot edit its
+  // content). No-op while anything is in flight — `loading` or any transient
+  // entry status — so transient statuses stay authoritative.
+  async function reverify(id: ImportEntry['id']): Promise<void> {
+    if (isBusy.value) {
+      return
+    }
+    const entry = entries.value.find((candidate) => candidate.id === id)
+    if (entry === undefined) {
+      return
+    }
+    entry.status = 'verifying'
+    entry.verifyFailure = null
+    const outcome = await apiState.execute(() => verifyEntry(entry))
+    if (outcome !== undefined) {
+      applyVerifiedOutcome(outcome, 'failed')
     }
   }
 
@@ -274,6 +311,7 @@ export function useImport() {
     addPasted,
     verifyPending,
     importReady,
+    reverify,
     removeEntry,
     clearEntries,
   }

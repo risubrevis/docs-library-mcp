@@ -43,9 +43,17 @@ var searchSectionsSelect = fmt.Sprintf(`SELECT s.id, s.library_id, s.title, s.br
 const searchSectionsLibraryFilter = " AND s.library_id = ?"
 
 // Ties in BM25 are broken by section id so result order is deterministic.
-const searchSectionsTail = `
+// The offset variant appends the row-skip parameter for offset pagination.
+const (
+	searchSectionsTail = `
 ORDER BY score ASC, s.id ASC
 LIMIT ?`
+
+	searchSectionsOffsetTail = `
+ORDER BY score ASC, s.id ASC
+LIMIT ?
+OFFSET ?`
+)
 
 // SearchService runs budgeted full-text search over the FTS5 index. It is the
 // single implementation shared by MCP query_docs and REST POST /api/search so
@@ -112,14 +120,15 @@ func (s *SearchService) SearchBudgeted(ctx context.Context, libraryID string, qu
 
 	limit := normalizeLimit(options.Limit)
 	maxChars := normalizeMaxChars(options.MaxChars)
+	offset := normalizeOffset(options.Offset)
 
 	filter := searchFilter{matchExpr: matchExpr, libraryID: libraryID}
-	results, err := s.querySections(ctx, filter, limit)
+	results, err := s.querySections(ctx, filter, limit, offset)
 	if err != nil {
 		return nil, err
 	}
 
-	totalFound, err := s.totalSections(ctx, filter, len(results), limit)
+	totalFound, err := s.totalSections(ctx, filter, len(results), limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +137,7 @@ func (s *SearchService) SearchBudgeted(ctx context.Context, libraryID string, qu
 	return &BudgetResult{
 		Results:          packed,
 		TotalFound:       totalFound,
+		Offset:           offset,
 		Truncated:        truncated,
 		RenderedMarkdown: RenderMarkdown(packed),
 	}, nil
@@ -153,14 +163,21 @@ func (s *SearchService) ensureLibrarySearchable(ctx context.Context, libraryID s
 }
 
 // querySections runs the FTS5 MATCH query, optionally scoped to one library,
-// and caps rows at the normalized limit before budget packing happens.
-// User-supplied MATCH strings can be rejected by FTS5's parser, so execution
-// failures are classified by newSearchQueryError instead of assuming the
-// server is at fault.
-func (s *SearchService) querySections(ctx context.Context, filter searchFilter, limit int) ([]SearchResult, error) {
+// skips the first offset ranked matches, and caps rows at the normalized
+// limit before budget packing happens. User-supplied MATCH strings can be
+// rejected by FTS5's parser, so execution failures are classified by
+// newSearchQueryError instead of assuming the server is at fault.
+func (s *SearchService) querySections(ctx context.Context, filter searchFilter, limit, offset int) ([]SearchResult, error) {
+	tail := searchSectionsTail
+	args := filter.bindValues(limit)
+	if offset > 0 {
+		tail = searchSectionsOffsetTail
+		args = append(args, offset)
+	}
+
 	rows, err := s.db.QueryContext(ctx,
-		searchSectionsSelect+filter.fromClause()+searchSectionsTail,
-		filter.bindValues(limit)...)
+		searchSectionsSelect+filter.fromClause()+tail,
+		args...)
 	if err != nil {
 		return nil, newSearchQueryError(err, "run full-text search query")
 	}
@@ -188,14 +205,16 @@ func (s *SearchService) querySections(ctx context.Context, filter searchFilter, 
 	return results, nil
 }
 
-// totalSections returns the exact number of active-library, active-section
-// matches for the filter. When the ranked query already returned fewer rows
-// than the limit its row count is the total and the extra COUNT query is
-// skipped; otherwise a LIMIT-free COUNT over the same filter supplies it, so
-// TotalFound stays truthful when the result list is capped.
-func (s *SearchService) totalSections(ctx context.Context, filter searchFilter, returned, limit int) (int, error) {
-	if returned < limit {
-		return returned, nil
+// totalSections returns the absolute number of active-library,
+// active-section matches for the filter, independent of limit, offset, and
+// packing. A short non-empty page is the unambiguous end of the result set,
+// so its row count plus the skipped offset is the total and the COUNT query
+// is skipped. When the page is full, empty, or empty-beyond-a-non-zero-offset
+// the ranked row count cannot pin the total, so a LIMIT-free COUNT over the
+// same filter supplies it — TotalFound stays truthful in all these cases.
+func (s *SearchService) totalSections(ctx context.Context, filter searchFilter, returned, limit, offset int) (int, error) {
+	if returned < limit && (returned > 0 || offset == 0) {
+		return offset + returned, nil
 	}
 	countSQL := "SELECT COUNT(*)\n" + filter.fromClause()
 	var total int

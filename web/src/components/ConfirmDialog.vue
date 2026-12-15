@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { TriangleAlert } from 'lucide-vue-next'
+import { watch } from 'vue'
+import { CircleAlert, TriangleAlert } from 'lucide-vue-next'
+import UiButton from './ui/UiButton.vue'
+import UiModal from './ui/UiModal.vue'
 
 const open = defineModel<boolean>({ required: true })
 
@@ -16,59 +19,72 @@ const emit = defineEmits<{
   cancel: []
 }>()
 
-function resolveConfirm(): void {
-  open.value = false
-  emit('confirm')
-}
+// Escape, the backdrop, and the Cancel button all close the model, so every
+// non-confirm close surfaces as `cancel`; the confirm path must never double
+// emit.
+let confirmed = false
+
+watch(open, (value) => {
+  if (value) {
+    confirmed = false
+  } else if (!confirmed) {
+    emit('cancel')
+  }
+})
 
 function resolveCancel(): void {
   open.value = false
-  emit('cancel')
+}
+
+function resolveConfirm(): void {
+  confirmed = true
+  open.value = false
+  emit('confirm')
 }
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/50 p-4"
-      @click.self="resolveCancel"
-    >
-      <div class="w-full max-w-sm rounded-lg bg-white p-5 shadow-xl">
-        <div class="flex items-start gap-3">
-          <div
-            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-            :class="danger ? 'bg-red-100 text-red-600' : 'bg-teal-100 text-teal-600'"
-          >
-            <TriangleAlert class="h-5 w-5" />
-          </div>
-          <div class="min-w-0">
-            <h2 class="text-sm font-semibold text-zinc-900">
-              {{ title }}
-            </h2>
-            <p class="mt-1 break-words text-sm text-zinc-600">
-              {{ message }}
-            </p>
-          </div>
+  <UiModal
+    v-model="open"
+    size="sm"
+    :title="title"
+  >
+    <template #title>
+      <div class="flex items-center gap-2.5">
+        <div
+          class="flex size-9 shrink-0 items-center justify-center rounded-full"
+          :class="danger ? 'bg-danger-soft text-danger-text' : 'bg-accent-soft text-accent-text'"
+        >
+          <TriangleAlert
+            v-if="danger"
+            class="size-5"
+          />
+          <CircleAlert
+            v-else
+            class="size-5"
+          />
         </div>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-            @click="resolveCancel"
-          >
-            {{ cancelLabel ?? 'Cancel' }}
-          </button>
-          <button
-            type="button"
-            class="rounded-md px-3 py-1.5 text-sm font-medium text-white transition-colors"
-            :class="danger ? 'bg-red-600 hover:bg-red-700' : 'bg-teal-600 hover:bg-teal-700'"
-            @click="resolveConfirm"
-          >
-            {{ confirmLabel ?? 'Confirm' }}
-          </button>
-        </div>
+        <h2 class="text-sm font-semibold text-fg">
+          {{ title }}
+        </h2>
       </div>
-    </div>
-  </Teleport>
+    </template>
+    <p class="break-words px-5 py-4 text-[13px] text-muted">
+      {{ message }}
+    </p>
+    <template #footer>
+      <UiButton
+        variant="ghost"
+        @click="resolveCancel"
+      >
+        {{ cancelLabel ?? 'Cancel' }}
+      </UiButton>
+      <UiButton
+        :variant="danger ? 'danger' : 'primary'"
+        @click="resolveConfirm"
+      >
+        {{ confirmLabel ?? 'Confirm' }}
+      </UiButton>
+    </template>
+  </UiModal>
 </template>

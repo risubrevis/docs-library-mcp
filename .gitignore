@@ -13,12 +13,12 @@ coverage.txt
 
 # Frontend
 web/node_modules/
+web/.vitest/
+# The SPA is built by CI (npm run build) before any go:embed step, so the
+# dist output is never committed; .gitkeep only keeps the embedded folder in
+# place on a fresh checkout.
 web/dist/*
 !web/dist/.gitkeep
-!web/dist/index.html
-!web/dist/style.css
-!web/dist/app.js
-!web/dist/favicon.svg
 web/.vite/
 # PWA icon assets must stay tracked (embedded into the Go binary via go:embed)
 !web/public/icon.svg

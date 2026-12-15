@@ -1,8 +1,106 @@
 @import "tailwindcss";
 
-/* App-like base styles */
-body {
-  margin: 0;
-  font-family: system-ui, -apple-system, sans-serif;
-  -webkit-font-smoothing: antialiased;
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --color-canvas: var(--c-canvas);
+  --color-surface: var(--c-surface);
+  --color-surface-2: var(--c-surface-2);
+  --color-hover: var(--c-hover);
+  --color-border: var(--c-border);
+  --color-border-strong: var(--c-border-strong);
+  --color-fg: var(--c-fg);
+  --color-muted: var(--c-muted);
+  --color-faint: var(--c-faint);
+  --color-backdrop: var(--c-backdrop);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-text: var(--c-accent-text);
+  --color-danger: var(--c-danger);
+  --color-danger-hover: var(--c-danger-hover);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-danger-text: var(--c-danger-text);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-warn-border: var(--c-warn-border);
+  --color-warn-text: var(--c-warn-text);
+  --color-code-bg: var(--c-code-bg);
+  --color-code-fg: var(--c-code-fg);
 }
+
+:root {
+  /* Accent and danger fills are deliberately kept identical in light/dark so
+     the white-on-accent pairs (text-white / bg-white on primary knobs and
+     buttons) keep their contrast in both themes; scrim and warning borders
+     are the tones that adjust instead. */
+  --c-canvas: #f4f4f5;          /* zinc-100 app background */
+  --c-surface: #ffffff;         /* cards/panels */
+  --c-surface-2: #fafafa;       /* nested subtle surface */
+  --c-hover: rgb(24 24 27 / 0.05);
+  --c-border: #e4e4e7;
+  --c-border-strong: #d4d4d8;
+  --c-fg: #18181b;
+  --c-muted: #52525b;
+  --c-faint: #a1a1aa;
+  --c-backdrop: rgb(9 9 11 / 0.5);
+  --c-accent: #0d9488;          /* teal-600 */
+  --c-accent-hover: #0f766e;    /* teal-700 */
+  --c-accent-soft: #f0fdfa;     /* teal-50 */
+  --c-accent-text: #0f766e;
+  --c-danger: #dc2626;
+  --c-danger-hover: #b91c1c;
+  --c-danger-soft: #fef2f2;
+  --c-danger-text: #b91c1c;
+  --c-warn-soft: #fffbeb;       /* amber-50 */
+  --c-warn-border: rgb(245 158 11 / 0.25);
+  --c-warn-text: #92400e;       /* amber-800 */
+  --c-code-bg: #09090b;
+  --c-code-fg: #fafafa;
+  color-scheme: light;
+}
+
+.dark {
+  --c-canvas: #09090b;
+  --c-surface: #18181b;
+  --c-surface-2: #1d1d21;
+  --c-hover: rgb(255 255 255 / 0.08);
+  --c-border: #27272a;
+  --c-border-strong: #3f3f46;
+  --c-fg: #e4e4e7;
+  --c-muted: #a1a1aa;
+  --c-faint: #71717a;
+  --c-backdrop: rgb(9 9 11 / 0.5);
+  --c-accent: #14b8a6;
+  --c-accent-hover: #2dd4bf;
+  --c-accent-soft: rgb(20 184 166 / 0.12);
+  --c-accent-text: #5eead4;
+  --c-danger: #ef4444;
+  --c-danger-hover: #f87171;
+  --c-danger-soft: rgb(239 68 68 / 0.12);
+  --c-danger-text: #fca5a5;
+  --c-warn-soft: rgb(245 158 11 / 0.12);
+  --c-warn-border: rgb(245 158 11 / 0.35);
+  --c-warn-text: #fcd34d;
+  --c-code-bg: #131316;
+  --c-code-fg: #e4e4e7;
+  color-scheme: dark;
+}
+
+@layer base {
+  body { @apply bg-canvas text-fg antialiased; font-family: var(--font-sans); margin: 0; }
+  button:not(:disabled) { cursor: pointer; }
+  ::selection { background: var(--c-accent); color: #fff; }
+  * { scrollbar-width: thin; scrollbar-color: var(--c-border-strong) transparent; }
+}
+
+/* Vue <Transition> class conventions used across the app */
+.fade-enter-active,.fade-leave-active{transition:opacity .15s ease}
+.fade-enter-from,.fade-leave-to{opacity:0}
+.scale-enter-active,.scale-leave-active{transition:opacity .15s ease,transform .15s ease}
+.scale-enter-from,.scale-leave-to{opacity:0;transform:scale(.97) translateY(4px)}
+.slide-enter-active,.slide-leave-active{transition:opacity .15s ease,transform .2s ease}
+.slide-enter-from,.slide-leave-to{opacity:0;transform:translateX(8px)}
+.toast-enter-active,.toast-leave-active{transition:opacity .18s ease,transform .18s ease}
+.toast-enter-from,.toast-leave-to{opacity:0;transform:translateY(8px)}

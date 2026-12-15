@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"slices"
 
 	"github.com/risubrevis/docs-library-mcp/internal/parser"
 	"github.com/risubrevis/docs-library-mcp/internal/storage"
@@ -99,6 +101,152 @@ func (s *LibraryService) List(ctx context.Context, includeInactive bool) ([]Libr
 		libraries[i].SectionCount = counts[record.ID]
 	}
 	return libraries, nil
+}
+
+// Library listing sort values accepted by LibraryPageFilter.Sort, and listing
+// active-state values. They mirror the storage clause whitelist.
+const (
+	LibrarySortManual       = storage.LibrarySortManual
+	LibrarySortNameAsc      = storage.LibrarySortNameAsc
+	LibrarySortNameDesc     = storage.LibrarySortNameDesc
+	LibrarySortCreatedAsc   = storage.LibrarySortCreatedAsc
+	LibrarySortCreatedDesc  = storage.LibrarySortCreatedDesc
+	LibrarySortSectionsAsc  = storage.LibrarySortSectionsAsc
+	LibrarySortSectionsDesc = storage.LibrarySortSectionsDesc
+
+	LibraryActiveDefault = storage.LibraryActiveOnly
+	LibraryInactiveOnly  = storage.LibraryInactiveOnly
+	LibraryAllStates     = storage.LibraryAllStates
+)
+
+// librarySorts and libraryActiveStates back the Valid helpers.
+var (
+	librarySorts = []string{
+		LibrarySortManual,
+		LibrarySortNameAsc,
+		LibrarySortNameDesc,
+		LibrarySortCreatedAsc,
+		LibrarySortCreatedDesc,
+		LibrarySortSectionsAsc,
+		LibrarySortSectionsDesc,
+	}
+	libraryActiveStates = []string{
+		LibraryActiveDefault,
+		LibraryInactiveOnly,
+		LibraryAllStates,
+	}
+)
+
+// ValidLibrarySort reports whether sort is an accepted library list order.
+func ValidLibrarySort(sort string) bool {
+	return slices.Contains(librarySorts, sort)
+}
+
+// ValidLibraryActiveState reports whether active is an accepted listing
+// active-state filter value.
+func ValidLibraryActiveState(active string) bool {
+	return slices.Contains(libraryActiveStates, active)
+}
+
+// Library page bounds: the default per-page when a page is requested, and
+// the per-page cap. Both are shared with the REST layer; maxLibraryPageNumber
+// is the internal page cap that keeps the derived OFFSET within integer
+// range even for hand-crafted page values.
+const (
+	DefaultLibraryPerPage = 20
+	MaxLibraryPerPage     = 100
+	maxLibraryPageNumber  = 1_000_000
+)
+
+// LibraryPageFilter carries the filtered, sorted, and optionally paged
+// library-listing parameters of ListPage.
+type LibraryPageFilter struct {
+	NameQuery string // case-insensitive substring on name and description; empty disables it
+	Tag       string // exact tag match; empty disables it
+	Active    string // "active" (default), "inactive", or "all"
+	Sort      string // manual (default), name, -name, created, -created, sections, -sections
+	Page      int    // 1-based page number; values below 1 normalize to 1
+	PerPage   int    // rows per page; 0 returns every match unpaginated
+}
+
+// LibraryPage is one page of a filtered listing: the returned libraries, the
+// absolute count of matching rows (independent of paging), and the applied
+// page numbers.
+type LibraryPage struct {
+	Libraries []Library
+	Total     int
+	Page      int
+	PerPage   int
+}
+
+// normalizeLibraryPaging clamps the requested page window: page numbers start
+// at 1, the per-page size is capped at MaxLibraryPerPage, and a non-positive
+// size means an unpaginated listing (kept as 0 in the response).
+func normalizeLibraryPaging(page, perPage int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if page > maxLibraryPageNumber {
+		page = maxLibraryPageNumber
+	}
+	if perPage > MaxLibraryPerPage {
+		perPage = MaxLibraryPerPage
+	} else if perPage < 0 {
+		perPage = 0
+	}
+	return page, perPage
+}
+
+// ListPage returns one page of filtered libraries together with the absolute
+// matching-row total. A zero PerPage returns everything unpaginated (page 1,
+// per-page 0). Only the returned page pays the active-section count query
+// (design D7): the rows outside it keep no counts.
+func (s *LibraryService) ListPage(ctx context.Context, filter LibraryPageFilter) (*LibraryPage, error) {
+	sort := filter.Sort
+	if sort == "" {
+		sort = LibrarySortManual
+	}
+	if !ValidLibrarySort(sort) {
+		return nil, NewValidationError("libraries", "", fmt.Sprintf("unsupported sort %q", sort))
+	}
+	active := filter.Active
+	if active == "" {
+		active = LibraryActiveDefault
+	}
+	if !ValidLibraryActiveState(active) {
+		return nil, NewValidationError("libraries", "", fmt.Sprintf("unsupported active filter %q", active))
+	}
+
+	page, perPage := normalizeLibraryPaging(filter.Page, filter.PerPage)
+	limit := perPage
+	var offset int
+	if perPage > 0 {
+		offset = (page - 1) * perPage
+	}
+
+	records, total, err := s.db.ListLibrariesPage(ctx, storage.LibraryQuery{
+		NameQuery: filter.NameQuery,
+		Tag:       filter.Tag,
+		Active:    active,
+		Sort:      sort,
+		Limit:     limit,
+		Offset:    offset,
+	})
+	if err != nil {
+		return nil, serviceError(err, "library", "")
+	}
+
+	counts, err := s.db.ActiveSectionCounts(ctx)
+	if err != nil {
+		return nil, serviceError(err, "library", "")
+	}
+
+	libraries := make([]Library, len(records))
+	for i, record := range records {
+		libraries[i] = libraryFromStorage(record)
+		libraries[i].SectionCount = counts[record.ID]
+	}
+	return &LibraryPage{Libraries: libraries, Total: total, Page: page, PerPage: perPage}, nil
 }
 
 // Update applies the non-nil input fields; untouched fields keep their value.

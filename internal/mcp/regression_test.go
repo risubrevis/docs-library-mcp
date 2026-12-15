@@ -408,11 +408,11 @@ func TestRegression_QueryDocsTruncatesExcessOutput(t *testing.T) {
 	}
 }
 
-// A limit above 10 is clamped to 10 sections without an error.
+// A limit above the maximum is clamped to 20 sections without an error.
 func TestRegression_QueryDocsClampsLargeLimit(t *testing.T) {
 	db := testutil.NewMemoryDB(t)
 	testutil.SeedLibrary(t, db, libraryFixture("clamp-docs", "Clamp Docs", "", "Clamp fixtures", true))
-	seedRepeatedSections(t, db, "clamp-docs", "Clamp Topic", "clampable topic body", 12)
+	seedRepeatedSections(t, db, "clamp-docs", "Clamp Topic", "clampable topic body", 25)
 	transport := NewHTTPTransport(db)
 	sessionID, _ := initializeSession(t, transport)
 
@@ -481,9 +481,10 @@ func TestRegression_QueryDocsInactiveLibrarySuggestsSearch(t *testing.T) {
 func TestRegression_StdioHTTPTransportParity(t *testing.T) {
 	db := testutil.NewMemoryDB(t)
 	seedCatalogFixture(t, db)
-	// Ten extra matching sections make limit behavior observable on both
-	// sides: 5 sections at the default limit, 10 when a larger limit clamps.
-	seedRepeatedSections(t, db, "vue-3", "Parity Notes", "parity topic notes", 10)
+	// Twenty-five extra matching sections make limit behavior observable on
+	// both sides: 5 sections at the default limit, 20 when a larger limit
+	// clamps.
+	seedRepeatedSections(t, db, "vue-3", "Parity Notes", "parity topic notes", 25)
 
 	httpTransport := NewHTTPTransport(db)
 	session := startStdioSession(t, context.Background(), NewHandler(db))

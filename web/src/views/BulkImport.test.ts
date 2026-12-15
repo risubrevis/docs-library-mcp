@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VerifyResponse } from '@/api/types'
 import DropZone from '@/components/DropZone.vue'
 import { PASTE_DELIMITER } from '@/composables/useImport'
@@ -87,6 +87,17 @@ function findButton(view: VueWrapper, label: string) {
   return button
 }
 
+// ConfirmDialog teleports to document.body, so its buttons live outside the
+// wrapper and are found there by exact visible label.
+function findBodyButton(label: string): HTMLButtonElement {
+  const buttons = [...document.body.querySelectorAll('button')]
+  const found = buttons.find((button) => button.textContent?.trim() === label)
+  if (found === undefined) {
+    throw new Error(`Button not found: ${label}`)
+  }
+  return found
+}
+
 function selectFiles(view: VueWrapper, files: File[]) {
   const input = view.findComponent(DropZone).find('input[type="file"]')
   Object.defineProperty(input.element, 'files', { value: files })
@@ -95,6 +106,11 @@ function selectFiles(view: VueWrapper, files: File[]) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+})
+
+afterEach(() => {
+  // Teleported dialogs outlive the (detached) view instances between tests.
+  document.body.innerHTML = ''
 })
 
 describe('BulkImport view', () => {
@@ -252,5 +268,54 @@ describe('BulkImport view', () => {
     expect(view.text()).toContain(
       'Existing libraries with a matching id will be deleted before the import runs.',
     )
+  })
+
+  it('clears the batch only after confirmation', async () => {
+    apiMock.verifyImport.mockResolvedValue(verifyReport())
+    const view = mount(BulkImport)
+
+    await view.find('textarea').setValue(validDocument)
+    await findButton(view, 'Add to list').trigger('click')
+    expect(view.text()).toContain('pasted.md')
+
+    await findButton(view, 'Clear list').trigger('click')
+    expect(document.body.textContent).toContain('Clear pending list?')
+    expect(document.body.textContent).toContain(
+      'Remove all 1 documents from the batch?',
+    )
+
+    findBodyButton('Cancel').click()
+    await flushPromises()
+    expect(view.text()).toContain('pasted.md')
+    expect(view.text()).toContain('Documents (1)')
+
+    await findButton(view, 'Clear list').trigger('click')
+    findBodyButton('Confirm').click()
+    await flushPromises()
+
+    expect(view.text()).not.toContain('pasted.md')
+    expect(view.text()).not.toContain('Documents (1)')
+  })
+
+  it('settles an entry whose import failed back to ready via re-verify', async () => {
+    apiMock.verifyImport.mockResolvedValue(verifyReport())
+    apiMock.importLibrary.mockRejectedValue(new Error('Server error: db closed'))
+    const view = mount(BulkImport)
+
+    await view.find('textarea').setValue(validDocument)
+    await findButton(view, 'Add to list').trigger('click')
+    await findButton(view, 'Verify 1 pending').trigger('click')
+    await flushPromises()
+    await findButton(view, 'Import 1 document').trigger('click')
+    await flushPromises()
+
+    expect(view.text()).toContain('Import failed: Server error: db closed')
+    expect(view.text()).toContain('1 failed')
+
+    await findButton(view, 'Re-verify').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.verifyImport).toHaveBeenCalledTimes(2)
+    expect(view.text()).toContain('Verified and ready to import')
   })
 })

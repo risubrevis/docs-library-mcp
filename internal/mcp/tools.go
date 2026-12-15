@@ -192,7 +192,7 @@ type queryDocsArguments struct {
 }
 
 // queryDocs implements query_docs over the shared budgeted search (D7):
-// relevance-ranked Markdown within limit (default 5, max 10) and max_chars
+// relevance-ranked Markdown within limit (default 5, max 20) and max_chars
 // (default 6000). Unknown or inactive libraries error before any section
 // content can flow back.
 func (h *Handler) queryDocs(ctx context.Context, arguments json.RawMessage) (string, error) {
@@ -236,7 +236,7 @@ func decodeArguments(arguments json.RawMessage, target any) error {
 }
 
 // intOrZero yields 0 for omitted fields so the core budget policy applies its
-// defaults and clamps (limit→5/10, max_chars→6000) in one place.
+// defaults and clamps (limit→5/20, max_chars→6000) in one place.
 func intOrZero(value *int) int {
 	if value == nil {
 		return 0

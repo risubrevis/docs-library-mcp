@@ -7,7 +7,7 @@ Defines the observable behavior of the embedded web user interface and its REST 
 ## Requirements
 
 ### Requirement: Library REST API
-The REST API MUST expose endpoints under /api/libraries to list, create, read, update, and delete libraries, to toggle a library's active state, and to update a library's sort order. All API responses MUST be JSON.
+The REST API MUST expose endpoints under /api/libraries to list, create, read, update, and delete libraries, to toggle a library's active state, and to update a library's sort order. The list endpoint MUST support optional free-text filtering, exact-tag filtering, active-state filtering, ordering, and offset pagination, and MUST report the absolute count of matching libraries. All API responses MUST be JSON.
 
 #### Scenario: List active libraries
 - **WHEN** a client requests the library list without extra parameters
@@ -16,6 +16,42 @@ The REST API MUST expose endpoints under /api/libraries to list, create, read, u
 #### Scenario: Include inactive libraries
 - **WHEN** the list request sets the all query parameter to true
 - **THEN** the JSON response additionally contains inactive libraries
+
+#### Scenario: Filter the library list by free text
+- **WHEN** the list request sets the q query parameter to a search term
+- **THEN** only libraries whose name or description contains the term, case-insensitively, are returned
+
+#### Scenario: Case-insensitive matching is ASCII-based
+- **WHEN** the q query parameter or the name ordering ties on names differing only in letter case
+- **THEN** only ASCII letters A-Z/a-z compare case-insensitively (SQLite LOWER() semantics); letters outside that range, for example Cyrillic, compare case-sensitively
+
+#### Scenario: Filter the library list by tag
+- **WHEN** the list request sets the tag query parameter
+- **THEN** only libraries carrying exactly that tag are returned
+
+#### Scenario: Filter the library list by active state
+- **WHEN** the list request sets the active query parameter to active, inactive, or all
+- **THEN** the response contains only libraries in that state, defaulting to active when the parameter is absent
+
+#### Scenario: Sort the library list
+- **WHEN** the list request sets the sort query parameter to manual, name, -name, created, -created, sections, or -sections
+- **THEN** the response lists the matching libraries in that ordering, with manual as the default manual display order
+
+#### Scenario: Page through the library list
+- **WHEN** the list request sets the page and per_page query parameters
+- **THEN** the response returns the requested window of matching libraries together with the absolute matching total and the applied page numbers
+
+#### Scenario: List libraries without pagination
+- **WHEN** the list request sets neither the page nor the per_page parameter
+- **THEN** every matching library is returned unpaginated, with the response reporting page 1 and per_page 0
+
+#### Scenario: Explicit per_page below one is not unpaginated
+- **WHEN** the list request supplies page together with an explicit per_page of 0 or any value below 1
+- **THEN** the request is treated as a paged window with the default per_page of 20, because the unpaginated mode applies only when neither page nor per_page is present
+
+#### Scenario: Reject invalid list parameters
+- **WHEN** the list request carries an unknown sort or active value, a non-integer page or per_page, or a free-text query above the supported length
+- **THEN** the API responds with HTTP 400 and a validation error
 
 #### Scenario: Create a library
 - **WHEN** a client submits valid library metadata
@@ -106,7 +142,7 @@ The REST API MUST provide an export endpoint (/api/libraries/:id/export) that re
 - **THEN** a markdown (.md) document containing the library's current content is returned
 
 ### Requirement: Documentation search API
-The REST API MUST provide a search endpoint (/api/search) that accepts a library identifier, a query string, a result limit, and a maximum character limit, and returns matching document fragments with relevance scores and markdown responses.
+The REST API MUST provide a search endpoint (/api/search) that accepts a library identifier, a query string, a result limit, a maximum character limit, and an optional offset, and returns matching document fragments with relevance scores and markdown responses. The reported total match count MUST stay the absolute number of matches, independent of the offset and the returned page.
 
 #### Scenario: Search returns scored results
 - **WHEN** a search is executed against a selected library with a query
@@ -119,6 +155,14 @@ The REST API MUST provide a search endpoint (/api/search) that accepts a library
 #### Scenario: Result count limit is honored
 - **WHEN** a search is executed with a result limit
 - **THEN** no more than that number of results is returned
+
+#### Scenario: Offset skips ranked results
+- **WHEN** a search is executed with an offset
+- **THEN** the returned page starts at the ranked match at that offset and the response echoes the applied (clamped) offset
+
+#### Scenario: Total found is independent of paging
+- **WHEN** a search is executed with an offset, whether the result page comes back full, short, or beyond the matches
+- **THEN** total_found still reports the absolute number of matches for the same query, not the page size
 
 #### Scenario: Search with no matches
 - **WHEN** a query matches nothing in the selected library
@@ -204,14 +248,22 @@ The web UI MUST let the user start an import by dropping multiple .md files or b
 - **WHEN** an import of multiple files is applied
 - **THEN** the UI reports the outcome for each file individually
 
-### Requirement: Search playground UI
-The web UI MUST provide a search playground that lets the user select a library, enter a query with configurable result and character limits, run the documentation search, and view the results with their BM25 relevance scores and markdown responses.
+### Requirement: Home dashboard UI
+The web UI MUST provide a home dashboard that hosts the library catalog browsing — with filtering by free text, tag, and active state, sorting, and pagination over the library list — and the search playground, which lets the user select a library (or every active library), enter a query with configurable result and character limits, move through results with offset pagination, and view them with their BM25 relevance scores and markdown responses.
 
-#### Scenario: Run a playground search
-- **WHEN** the user selects a library, enters a query, and runs the search
+#### Scenario: Browse and narrow the library catalog
+- **WHEN** the user filters, sorts, or pages the library list on the home dashboard
+- **THEN** the visible libraries reflect the chosen filters and the UI shows how many libraries match in total
+
+#### Scenario: Run a query from the dashboard playground
+- **WHEN** the user selects a library (or all active libraries), enters a query, and runs the search
 - **THEN** the matching results are shown with BM25 scores and markdown response text
 
-#### Scenario: Playground respects limits
+#### Scenario: Page through playground results
+- **WHEN** the user advances to the next page of playground results
+- **THEN** the query repeats with an offset so the next ranked slice is displayed, while the shown match total stays the absolute count
+
+#### Scenario: Dashboard respects limits
 - **WHEN** the user sets a result limit or a maximum character value for the playground query
 - **THEN** the displayed results honor those limits
 

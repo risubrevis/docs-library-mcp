@@ -1,52 +1,96 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Check,
-  Eye,
-  EyeOff,
-  ListTree,
-  Loader2,
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  useRoute,
+  useRouter,
+} from 'vue-router'
+import {
+  ChevronRight,
+  CircleCheck,
+  House,
   MousePointerClick,
+  Pencil,
   Plus,
   Trash2,
-  TriangleAlert,
   X,
 } from 'lucide-vue-next'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import LibraryForm from '@/components/LibraryForm.vue'
 import MarkdownEditor from '@/components/MarkdownEditor.vue'
 import SectionTree from '@/components/SectionTree.vue'
+import UiBadge from '@/components/ui/UiBadge.vue'
+import UiBanner from '@/components/ui/UiBanner.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiEmptyState from '@/components/ui/UiEmptyState.vue'
+import UiIconButton from '@/components/ui/UiIconButton.vue'
+import UiInput from '@/components/ui/UiInput.vue'
+import UiSkeleton from '@/components/ui/UiSkeleton.vue'
+import UiSelect from '@/components/ui/UiSelect.vue'
+import UiSplitPane from '@/components/ui/UiSplitPane.vue'
+import UiToggle from '@/components/ui/UiToggle.vue'
 import { api } from '@/api/client'
-import type { Section, SectionInput } from '@/api/types'
+import type { Library, LibraryInput, Section, SectionInput } from '@/api/types'
 import { useApi } from '@/composables/useApi'
 import { useSections } from '@/composables/useSections'
+import { useHotkeys } from '@/composables/useHotkeys'
+import { useToast } from '@/composables/useToast'
 import { findSubtreeIds } from '@/utils/sectionTree'
 
 const route = useRoute()
+const router = useRouter()
 const libraryId = computed(() => String(route.params.id))
+const toast = useToast()
 
 const sectionsStore = useSections(libraryId)
 const { sections, sectionTree, loading, error } = sectionsStore
 
 const libraryState = useApi()
-const libraryName = ref('')
+const library = ref<Library | null>(null)
+const libraryName = computed(() => library.value?.name ?? libraryId.value)
+const libraryLoading = computed(() => libraryState.loading.value)
+
+function handleBeforeUnload(event: BeforeUnloadEvent): void {
+  if (isDirty.value) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+}
 
 onMounted(() => {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+  readDeepLink()
   void loadLibrary()
   void sectionsStore.refresh()
 })
 
-// Resets the selection and reloads the library name when the route switches
-// to a different library; the initial load belongs to onMounted.
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+})
+
+// Resets the selection when the route switches to a different library; the
+// initial load belongs to onMounted. Every dialog that targets state of the
+// previous library is closed too, so a rename or delete can never write into
+// the library the user navigated to.
 watch(libraryId, () => {
   selectedId.value = null
   creating.value = false
+  pendingSelection.value = null
+  pendingIntent.value = null
+  discardDialogOpen.value = false
+  pendingDelete.value = null
+  deleteDialogOpen.value = false
+  renameOpen.value = false
+  renameError.value = null
+  library.value = null
+  readDeepLink()
   void loadLibrary()
 })
 
 async function loadLibrary(): Promise<void> {
-  const library = await libraryState.execute(() => api.getLibrary(libraryId.value))
-  libraryName.value = library?.name ?? libraryId.value
+  const loaded = await libraryState.execute(() => api.getLibrary(libraryId.value))
+  library.value = loaded ?? null
 }
 
 const selectedId = ref<number | null>(null)
@@ -64,16 +108,27 @@ function resetDraft(): void {
   draftContent.value = selected.value?.content ?? ''
 }
 
-const editDirty = computed(() => {
-  const current = selected.value
-  if (current === null) {
-    return false
-  }
-  return draftTitle.value !== current.title || draftContent.value !== current.content
-})
+// Drop the selection when it disappears from the list (deleted elsewhere);
+// consume the ?section= deep link once the list is available.
+const pendingDeepLink = ref<number | null>(null)
 
-// Drop the selection when it disappears from the list (deleted elsewhere).
+function readDeepLink(): void {
+  const raw = route.query.section
+  const value = typeof raw === 'string' ? Number(raw) : Number.NaN
+  pendingDeepLink.value = Number.isInteger(value) && value > 0 ? value : null
+}
+
 watch(sections, (list) => {
+  if (pendingDeepLink.value !== null) {
+    const target = list.find((section) => section.id === pendingDeepLink.value)
+    pendingDeepLink.value = null
+    if (target) {
+      applySelection(target.id)
+    } else {
+      updateSectionParam(null)
+    }
+    return
+  }
   if (
     selectedId.value !== null &&
     !list.some((section) => section.id === selectedId.value)
@@ -82,41 +137,25 @@ watch(sections, (list) => {
   }
 })
 
-function selectSection(section: Section): void {
-  creating.value = false
-  selectedId.value = section.id
-}
-
-function toggleActive(section: Section): void {
-  void sectionsStore.toggleActive(section.id, !section.is_active)
-}
-
-function moveUp(section: Section): void {
-  void sectionsStore.move(section.id, 'up')
-}
-
-function moveDown(section: Section): void {
-  void sectionsStore.move(section.id, 'down')
-}
-
-function reparent(sectionId: number, parentId: number | null): void {
-  void sectionsStore.reparent(sectionId, parentId)
-}
-
-async function saveEdit(): Promise<void> {
-  const current = selected.value
-  if (current === null || draftTitle.value.trim() === '') {
+// Keep the selected section addressable: ?section=<id> deep links back to the
+// exact row after a reload or when the URL is shared.
+function updateSectionParam(id: number | null): void {
+  const next = id === null ? undefined : String(id)
+  const current = typeof route.query.section === 'string' ? route.query.section : undefined
+  if (current === next) {
     return
   }
-  const updated = await sectionsStore.update(current.id, {
-    title: draftTitle.value.trim(),
-    content: draftContent.value,
-  })
-  if (updated !== undefined) {
-    // Renames rewrite descendant breadcrumbs server-side; refresh to show them.
-    await sectionsStore.refresh()
-  }
+  void router.replace({ query: { ...route.query, section: next } }).catch(() => undefined)
 }
+
+watch(selectedId, (id) => {
+  // Skip until the deep link has been consumed, otherwise the mount-time null
+  // selection would strip the param before the section list arrives.
+  if (pendingDeepLink.value !== null) {
+    return
+  }
+  updateSectionParam(id)
+})
 
 const creating = ref(false)
 const createTitle = ref('')
@@ -125,6 +164,28 @@ const createHeadingLevel = ref(1)
 const createContent = ref('')
 
 watch(createParentId, syncCreateHeadingLevel)
+
+const createParentModel = computed<string | number>({
+  // UiSelect cannot carry `null`, so the top level travels as an empty-string
+  // sentinel while the storage/ref keeps the real number-or-null value.
+  get: () => (createParentId.value === null ? '' : String(createParentId.value)),
+  set: (value) => {
+    createParentId.value = value === '' ? null : Number(value)
+  },
+})
+
+const parentOptions = computed(() => [
+  { value: '', label: 'None (top level)' },
+  ...sections.value.map((option) => ({
+    value: String(option.id),
+    label: option.breadcrumb,
+  })),
+])
+
+const headingLevelOptions = Array.from({ length: 6 }, (_unused, index) => ({
+  value: index + 1,
+  label: `H${index + 1}`,
+}))
 
 function openCreate(): void {
   createTitle.value = ''
@@ -148,23 +209,205 @@ function syncCreateHeadingLevel(): void {
     parent === undefined ? 1 : Math.min(parent.heading_level + 1, 6)
 }
 
-async function submitCreate(): Promise<void> {
-  const title = createTitle.value.trim()
-  if (title === '') {
+const editDirty = computed(() => {
+  const current = selected.value
+  if (current === null) {
+    return false
+  }
+  return draftTitle.value !== current.title || draftContent.value !== current.content
+})
+
+const isDirty = computed(() => {
+  if (creating.value) {
+    return createTitle.value.trim() !== '' || createContent.value !== ''
+  }
+  return editDirty.value
+})
+
+// Tree selections and create-intent hotkeys while dirty must not silently
+// discard work: the pending target is stashed and only applied once the user
+// confirms.
+const pendingSelection = ref<Section | null>(null)
+const pendingIntent = ref<'create' | null>(null)
+const discardDialogOpen = ref(false)
+
+const discardMessage = computed(() =>
+  pendingIntent.value === 'create'
+    ? 'Creating a new section discards your unsaved changes to the current one.'
+    : 'Selecting a different section discards your edits to the current one.',
+)
+
+function selectSection(section: Section): void {
+  if (isDirty.value && (creating.value || section.id !== selectedId.value)) {
+    pendingSelection.value = section
+    discardDialogOpen.value = true
     return
   }
-  const input: SectionInput = {
-    title,
-    content: createContent.value,
-    parent_id: createParentId.value,
-    heading_level: createHeadingLevel.value,
+  applySelection(section.id)
+}
+
+function applySelection(sectionId: number): void {
+  creating.value = false
+  selectedId.value = sectionId
+}
+
+function applyPendingSelection(): void {
+  const target = pendingSelection.value
+  const intent = pendingIntent.value
+  pendingSelection.value = null
+  pendingIntent.value = null
+  if (target !== null) {
+    applySelection(target.id)
+    return
   }
-  const created = await sectionsStore.create(input)
-  if (created !== undefined) {
-    creating.value = false
-    selectedId.value = created.id
+  if (intent === 'create') {
+    openCreate()
   }
 }
+
+function cancelPendingSelection(): void {
+  pendingSelection.value = null
+  pendingIntent.value = null
+}
+
+async function toggleSectionActive(section: Section, isActive: boolean): Promise<void> {
+  await sectionsStore.toggleActive(section.id, isActive)
+  if (error.value === null) {
+    toast.success('Section saved')
+  }
+}
+
+function onTreeToggleActive(section: Section): void {
+  void toggleSectionActive(section, !section.is_active)
+}
+
+function moveUp(section: Section): void {
+  void sectionsStore.move(section.id, 'up')
+}
+
+function moveDown(section: Section): void {
+  void sectionsStore.move(section.id, 'down')
+}
+
+function reparent(sectionId: number, parentId: number | null): void {
+  void sectionsStore.reparent(sectionId, parentId)
+}
+
+const canSaveEdit = computed(
+  () =>
+    selected.value !== null &&
+    editDirty.value &&
+    draftTitle.value.trim() !== '',
+)
+
+// One save at a time: the shared `loading` covers the buttons, but the hotkey
+// fires between dispatches, so a dedicated flag keeps a second Mod+S (or a
+// double-clicked button) from re-running saveEdit or re-POSTing a create.
+const saving = ref(false)
+
+async function saveEdit(): Promise<void> {
+  const current = selected.value
+  if (current === null || draftTitle.value.trim() === '' || saving.value) {
+    return
+  }
+  saving.value = true
+  try {
+    const updated = await sectionsStore.update(current.id, {
+      title: draftTitle.value.trim(),
+      content: draftContent.value,
+    })
+    if (updated !== undefined) {
+      toast.success('Section saved')
+      // Renames rewrite descendant breadcrumbs server-side; refresh to show them.
+      await sectionsStore.refresh()
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function submitCreate(): Promise<void> {
+  const title = createTitle.value.trim()
+  if (title === '' || saving.value) {
+    return
+  }
+  saving.value = true
+  try {
+    const input: SectionInput = {
+      title,
+      content: createContent.value,
+      parent_id: createParentId.value,
+      heading_level: createHeadingLevel.value,
+    }
+    const created = await sectionsStore.create(input)
+    if (created !== undefined) {
+      toast.success('Section created')
+      creating.value = false
+      selectedId.value = created.id
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
+const canCreate = computed(() => createTitle.value.trim() !== '')
+
+const canSave = computed(() => {
+  if (saving.value) {
+    return false
+  }
+  return creating.value ? canCreate.value : canSaveEdit.value
+})
+
+// Ctrl/Cmd+S works inside inputs and follows the same guards as the buttons;
+// N opens the create form and goes through the discard dialog when dirty.
+useHotkeys([
+  {
+    combo: 'mod+s',
+    inInput: true,
+    handler: (event) => {
+      event.preventDefault()
+      if (canSave.value) {
+        void (creating.value ? submitCreate() : saveEdit())
+      }
+    },
+  },
+  {
+    combo: 'n',
+    handler: requestCreateFromHotkey,
+  },
+])
+
+function requestCreateFromHotkey(): void {
+  if (isDirty.value) {
+    pendingIntent.value = 'create'
+    pendingSelection.value = null
+    discardDialogOpen.value = true
+    return
+  }
+  openCreate()
+}
+
+// Reusing this route record for another library id skips the leave guard, so
+// the dirty confirmation has to run here: cancelling aborts the navigation
+// entirely, while confirming lands the switch and the watcher above resets the
+// stale dialogs and drafts.
+onBeforeRouteUpdate((to, from) => {
+  if (
+    String(to.params.id) !== String(from.params.id) &&
+    isDirty.value &&
+    !window.confirm('Leave with unsaved changes?')
+  ) {
+    return false
+  }
+})
+
+// Leaving the page with unsaved work needs an explicit confirmation.
+onBeforeRouteLeave(() => {
+  if (isDirty.value && !window.confirm('Leave with unsaved changes?')) {
+    return false
+  }
+})
 
 const pendingDelete = ref<Section | null>(null)
 const deleteDialogOpen = ref(false)
@@ -193,8 +436,11 @@ async function confirmDelete(): Promise<void> {
   const wasSelected = target.id === selectedId.value
   const succeeded = await sectionsStore.remove(target.id)
   pendingDelete.value = null
-  if (succeeded && wasSelected) {
-    selectedId.value = null
+  if (succeeded) {
+    toast.success('Section deleted')
+    if (wasSelected) {
+      selectedId.value = null
+    }
   }
 }
 
@@ -202,7 +448,37 @@ function cancelDelete(): void {
   pendingDelete.value = null
 }
 
+const renameOpen = ref(false)
+const renameState = useApi()
+const renaming = renameState.loading
+const renameError = renameState.error
+
+function openRename(): void {
+  if (library.value === null) {
+    return
+  }
+  renameOpen.value = true
+}
+
+async function onRenameSubmit(input: LibraryInput): Promise<void> {
+  const target = library.value
+  if (target === null) {
+    return
+  }
+  const updated = await renameState.execute(() => api.updateLibrary(target.id, input))
+  if (updated !== undefined) {
+    library.value = updated
+    renameOpen.value = false
+    toast.success('Library renamed')
+  }
+}
+
 const bannerError = computed(() => error.value ?? libraryState.error.value)
+
+function retryAll(): void {
+  void loadLibrary()
+  void sectionsStore.refresh()
+}
 
 const paneMode = computed(() => {
   if (creating.value) {
@@ -223,57 +499,107 @@ function formatDateTime(iso: string): string {
 </script>
 
 <template>
-  <div>
-    <header class="mb-4 flex items-center gap-3">
-      <div
-        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-600"
-      >
-        <ListTree class="h-5 w-5" />
+  <div class="flex h-full min-h-0 flex-col gap-4 px-8 py-5">
+    <header class="flex flex-col gap-2.5">
+      <div class="flex items-center gap-2 text-[13px]">
+        <RouterLink
+          to="/"
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-muted transition-colors hover:bg-hover hover:text-fg"
+        >
+          <House class="size-3.5" />
+          Home
+        </RouterLink>
+        <ChevronRight class="size-3.5 shrink-0 text-faint" />
+        <UiSkeleton
+          v-if="libraryLoading"
+          class="h-4 w-40 shrink-0"
+        />
+        <span
+          v-else
+          class="min-w-0 truncate font-medium text-fg"
+        >
+          {{ libraryName }}
+        </span>
+        <div class="ml-auto flex shrink-0 items-center gap-2">
+          <UiButton
+            variant="outline"
+            size="sm"
+            :disabled="library === null"
+            @click="openRename"
+          >
+            <Pencil class="size-3.5" />
+            Rename
+          </UiButton>
+          <UiButton
+            variant="primary"
+            size="sm"
+            :disabled="loading"
+            @click="openCreate"
+          >
+            <Plus class="size-3.5" />
+            New Section
+          </UiButton>
+        </div>
       </div>
-      <div class="min-w-0">
-        <h1 class="truncate text-lg font-semibold">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <UiSkeleton
+          v-if="libraryLoading"
+          class="h-6 w-64 shrink-0"
+        />
+        <h1
+          v-else
+          class="min-w-0 truncate text-lg font-semibold text-fg"
+        >
           {{ libraryName }}
         </h1>
-        <p class="text-xs text-zinc-500">
-          Manage the sections served over MCP.
-        </p>
+        <template v-if="library !== null">
+          <UiBadge tone="neutral">
+            {{ sections.length }} sections
+          </UiBadge>
+          <UiBadge :tone="library.is_active ? 'accent' : 'neutral'">
+            {{ library.is_active ? 'Active' : 'Inactive' }}
+          </UiBadge>
+        </template>
       </div>
-      <span
-        class="ml-2 shrink-0 rounded-full bg-zinc-200 px-2 py-0.5 text-[11px] font-medium text-zinc-600"
-      >
-        {{ sections.length }} sections
-      </span>
-      <button
-        type="button"
-        class="ml-auto flex shrink-0 items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60"
-        :disabled="loading"
-        @click="openCreate"
-      >
-        <Plus class="h-4 w-4" />
-        New Section
-      </button>
     </header>
 
     <div
       v-if="bannerError !== null"
-      class="mb-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+      class="flex items-center gap-2"
     >
-      <TriangleAlert class="h-4 w-4 shrink-0" />
-      <span class="min-w-0">{{ bannerError }}</span>
+      <UiBanner
+        tone="danger"
+        class="min-w-0 flex-1"
+      >
+        {{ bannerError }}
+      </UiBanner>
+      <UiButton
+        variant="outline"
+        size="sm"
+        @click="retryAll"
+      >
+        Retry
+      </UiButton>
     </div>
 
-    <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-3">
-      <aside class="w-full shrink-0 lg:w-80">
-        <div class="rounded-xl border border-zinc-200 bg-white">
-          <div class="max-h-[26rem] overflow-y-auto p-2">
+    <UiSplitPane
+      storage-key="docs-library-mcp:manager-split"
+      :initial-percent="30"
+      :min-percent="20"
+      :max-percent="60"
+      class="min-h-0 flex-1"
+    >
+      <template #first>
+        <div class="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-surface">
+          <div class="min-h-0 flex-1 overflow-y-auto p-2">
             <div
               v-if="loading && sections.length === 0"
               class="space-y-2"
             >
-              <div
+              <UiSkeleton
                 v-for="(width, index) in skeletonWidths"
                 :key="index"
-                class="h-7 animate-pulse rounded-md bg-zinc-100"
+                class="h-7"
                 :style="{ width }"
               />
             </div>
@@ -282,7 +608,7 @@ function formatDateTime(iso: string): string {
               :nodes="sectionTree"
               :selected-id="selectedId"
               @select="selectSection"
-              @toggle-active="toggleActive"
+              @toggle-active="onTreeToggleActive"
               @move-up="moveUp"
               @move-down="moveDown"
               @request-delete="requestDelete"
@@ -290,259 +616,206 @@ function formatDateTime(iso: string): string {
             />
           </div>
         </div>
-      </aside>
+      </template>
 
-      <section class="min-w-0 flex-1 rounded-xl border border-zinc-200 bg-white">
-        <div
-          v-if="paneMode === 'edit' && selected !== null"
-          class="flex flex-col"
-        >
-          <div class="flex items-center gap-2 border-b border-zinc-200 px-4 py-2.5">
-            <span
-              class="shrink-0 rounded bg-zinc-100 px-1 text-[10px] font-bold leading-5 text-zinc-500"
-              :title="`Heading level ${selected.heading_level}`"
-            >
-              H{{ selected.heading_level }}
-            </span>
-            <p
-              class="min-w-0 flex-1 truncate text-xs text-zinc-500"
-              :title="selected.breadcrumb"
-            >
-              {{ selected.breadcrumb }}
-            </p>
-            <span class="shrink-0 text-[11px] text-zinc-400">
-              ~{{ selected.token_estimate }} tokens
-            </span>
-            <span class="shrink-0 text-[11px] text-zinc-400">
-              Updated {{ formatDateTime(selected.updated_at) }}
-            </span>
-          </div>
-          <div class="flex items-center gap-2 border-b border-zinc-200 px-4 py-2">
-            <button
-              type="button"
-              class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-              :class="selected.is_active ? 'text-teal-700 hover:bg-teal-50' : 'text-amber-600 hover:bg-amber-50'"
-              :disabled="loading"
-              @click="toggleActive(selected)"
-            >
-              <Eye
-                v-if="selected.is_active"
-                class="h-3.5 w-3.5"
-              />
-              <EyeOff
-                v-else
-                class="h-3.5 w-3.5"
-              />
-              {{ selected.is_active ? 'Active' : 'Inactive' }}
-            </button>
-            <button
-              type="button"
-              class="ml-auto flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-              :disabled="loading"
-              @click="requestDelete(selected)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-              Delete
-            </button>
-          </div>
-          <div class="space-y-3 p-4">
-            <label
-              class="block text-[11px] font-semibold uppercase tracking-wide text-zinc-400"
-              for="section-title"
-            >
-              Title
-            </label>
-            <input
-              id="section-title"
-              v-model="draftTitle"
-              type="text"
-              class="w-full rounded-md border border-zinc-200 px-2.5 py-1.5 text-sm text-zinc-900 transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-            >
-            <label
-              class="block text-[11px] font-semibold uppercase tracking-wide text-zinc-400"
-              for="section-content"
-            >
-              Markdown content
-            </label>
-            <MarkdownEditor
-              v-model="draftContent"
-              label="Markdown content"
-            />
-            <div class="flex items-center gap-2">
-              <span class="text-[11px] text-zinc-400">
-                {{ editDirty ? 'Unsaved changes' : 'All changes saved' }}
-              </span>
-              <div class="ml-auto flex items-center gap-2">
-                <button
-                  type="button"
-                  class="flex items-center gap-1.5 rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-                  @click="resetDraft"
-                >
-                  <X class="h-4 w-4" />
-                  Discard
-                </button>
-                <button
-                  type="button"
-                  class="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  :disabled="loading || !editDirty || draftTitle.trim() === ''"
-                  @click="saveEdit"
-                >
-                  <Loader2
-                    v-if="loading"
-                    class="h-4 w-4 animate-spin"
-                  />
-                  <Check
-                    v-else
-                    class="h-4 w-4"
-                  />
-                  Save
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div
-          v-else-if="paneMode === 'create'"
-          class="flex flex-col"
-        >
-          <div class="flex items-center gap-2 border-b border-zinc-200 px-4 py-2.5">
-            <h2 class="text-sm font-semibold">
-              New section
-            </h2>
-            <button
-              type="button"
-              class="ml-auto flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
-              aria-label="Close"
-              @click="cancelCreate"
-            >
-              <X class="h-4 w-4" />
-            </button>
-          </div>
-          <div class="space-y-3 p-4">
-            <div>
-              <label
-                class="block pb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-400"
-                for="create-title"
+      <template #second>
+        <div class="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-surface">
+          <div
+            v-if="paneMode === 'edit' && selected !== null"
+            class="flex h-full min-h-0 flex-col"
+          >
+            <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
+              <UiBadge
+                tone="accent"
+                class="shrink-0"
+                :title="`Heading level ${selected.heading_level}`"
               >
-                Title
-              </label>
-              <input
-                id="create-title"
-                v-model="createTitle"
-                type="text"
-                placeholder="Getting started"
-                class="w-full rounded-md border border-zinc-200 px-2.5 py-1.5 text-sm text-zinc-900 transition-colors placeholder:text-zinc-300 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                H{{ selected.heading_level }}
+              </UiBadge>
+              <p
+                class="min-w-0 flex-1 truncate text-[12px] text-muted"
+                :title="selected.breadcrumb"
               >
-            </div>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label
-                  class="block pb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-400"
-                  for="create-parent"
-                >
-                  Parent
-                </label>
-                <select
-                  id="create-parent"
-                  v-model="createParentId"
-                  class="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-sm text-zinc-900 transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                >
-                  <option :value="null">
-                    None (top level)
-                  </option>
-                  <option
-                    v-for="option in sections"
-                    :key="option.id"
-                    :value="option.id"
-                  >
-                    {{ option.breadcrumb }}
-                  </option>
-                </select>
-              </div>
-              <div>
-                <label
-                  class="block pb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-400"
-                  for="create-heading"
-                >
-                  Heading level
-                </label>
-                <select
-                  id="create-heading"
-                  v-model="createHeadingLevel"
-                  class="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-sm text-zinc-900 transition-colors focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                >
-                  <option
-                    v-for="level in 6"
-                    :key="level"
-                    :value="level"
-                  >
-                    H{{ level }}
-                  </option>
-                </select>
-              </div>
-            </div>
-            <MarkdownEditor
-              v-model="createContent"
-              label="Markdown content"
-            />
-            <div class="flex items-center gap-2">
-              <p class="text-[11px] text-zinc-400">
-                The new section is appended after its siblings.
+                {{ selected.breadcrumb }}
               </p>
-              <div class="ml-auto flex items-center gap-2">
-                <button
-                  type="button"
-                  class="flex items-center gap-1.5 rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-                  @click="cancelCreate"
+              <UiBadge
+                tone="neutral"
+                class="shrink-0"
+              >
+                ~{{ selected.token_estimate }} tokens
+              </UiBadge>
+              <span class="shrink-0 text-[11px] text-faint">
+                Updated {{ formatDateTime(selected.updated_at) }}
+              </span>
+            </div>
+            <div class="flex items-center gap-2 border-b border-border px-4 py-2">
+              <UiToggle
+                label="Active"
+                :model-value="selected.is_active"
+                :disabled="loading"
+                @update:model-value="toggleSectionActive(selected, $event)"
+              />
+              <button
+                type="button"
+                class="ml-auto inline-flex h-7 items-center gap-1.5 rounded-md border border-danger/30 px-2.5 text-[13px] font-medium text-danger transition-colors hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:pointer-events-none disabled:opacity-50"
+                :disabled="loading"
+                @click="requestDelete(selected)"
+              >
+                <Trash2 class="size-3.5" />
+                Delete
+              </button>
+            </div>
+            <div class="min-h-0 flex-1 overflow-y-auto">
+              <div class="space-y-3 p-4">
+                <UiInput
+                  v-model="draftTitle"
+                  label="Title"
+                />
+                <MarkdownEditor
+                  v-model="draftContent"
+                  label="Markdown content"
+                />
+              </div>
+              <div class="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border bg-surface px-4 py-2.5">
+                <span
+                  class="flex items-center gap-1.5 text-[12px]"
+                  :class="editDirty ? 'text-warn-text' : 'text-faint'"
                 >
-                  <X class="h-4 w-4" />
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  class="flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  :disabled="loading || createTitle.trim() === ''"
-                  @click="submitCreate"
-                >
-                  <Loader2
-                    v-if="loading"
-                    class="h-4 w-4 animate-spin"
+                  <CircleCheck
+                    v-if="!editDirty"
+                    class="size-3.5"
                   />
-                  <Check
-                    v-else
-                    class="h-4 w-4"
-                  />
-                  Create
-                </button>
+                  {{ editDirty ? 'Unsaved changes' : 'All changes saved' }}
+                </span>
+                <div class="flex items-center gap-2">
+                  <UiButton
+                    v-if="editDirty"
+                    variant="ghost"
+                    size="sm"
+                    @click="resetDraft"
+                  >
+                    Discard
+                  </UiButton>
+                  <UiButton
+                    variant="primary"
+                    size="sm"
+                    :loading="loading"
+                    :disabled="!canSaveEdit || saving"
+                    @click="saveEdit"
+                  >
+                    Save
+                  </UiButton>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div
-          v-else
-          class="flex min-h-72 flex-col items-center justify-center gap-2 p-10 text-center"
-        >
-          <MousePointerClick class="h-9 w-9 text-zinc-300" />
-          <p class="text-sm font-medium text-zinc-600">
-            Select a section to edit
-          </p>
-          <p class="text-xs text-zinc-400">
-            Pick a row in the tree, or create a new section.
-          </p>
+          <div
+            v-else-if="paneMode === 'create'"
+            class="flex h-full min-h-0 flex-col"
+          >
+            <div class="flex items-center gap-2 border-b border-border px-4 py-2.5">
+              <h2 class="text-sm font-semibold text-fg">
+                New section
+              </h2>
+              <UiIconButton
+                label="Close"
+                size="sm"
+                class="ml-auto"
+                @click="cancelCreate"
+              >
+                <X class="size-4" />
+              </UiIconButton>
+            </div>
+            <div class="min-h-0 flex-1 overflow-y-auto">
+              <div class="space-y-3 p-4">
+                <UiInput
+                  v-model="createTitle"
+                  label="Title"
+                  placeholder="Getting started"
+                />
+                <UiSelect
+                  v-model="createParentModel"
+                  label="Parent"
+                  :options="parentOptions"
+                />
+                <UiSelect
+                  v-model="createHeadingLevel"
+                  label="Heading level"
+                  :options="headingLevelOptions"
+                />
+                <MarkdownEditor
+                  v-model="createContent"
+                  label="Markdown content"
+                />
+              </div>
+              <div class="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border bg-surface px-4 py-2.5">
+                <p class="text-[11px] text-faint">
+                  Appended after its siblings
+                </p>
+                <div class="flex items-center gap-2">
+                  <UiButton
+                    variant="ghost"
+                    size="sm"
+                    @click="cancelCreate"
+                  >
+                    Cancel
+                  </UiButton>
+                  <UiButton
+                    variant="primary"
+                    size="sm"
+                    :loading="loading"
+                    :disabled="!canCreate || saving"
+                    @click="submitCreate"
+                  >
+                    Create
+                  </UiButton>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-else
+            class="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto"
+          >
+            <UiEmptyState
+              title="Select a section to edit"
+              description="Pick a row in the tree, or create a new section."
+              :icon="MousePointerClick"
+            />
+          </div>
         </div>
-      </section>
-    </div>
+      </template>
+    </UiSplitPane>
+
+    <LibraryForm
+      v-if="renameOpen"
+      :library="library"
+      :error="renameError"
+      :submitting="renaming"
+      @submit="onRenameSubmit"
+      @cancel="renameOpen = false"
+    />
 
     <ConfirmDialog
       v-model="deleteDialogOpen"
+      danger
       title="Delete section"
       :message="deleteMessage"
       confirm-label="Delete"
-      danger
       @confirm="confirmDelete"
       @cancel="cancelDelete"
+    />
+
+    <ConfirmDialog
+      v-model="discardDialogOpen"
+      danger
+      title="Discard unsaved changes?"
+      :message="discardMessage"
+      confirm-label="Discard"
+      @confirm="applyPendingSelection"
+      @cancel="cancelPendingSelection"
     />
   </div>
 </template>

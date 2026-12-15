@@ -203,10 +203,10 @@ func TestQueryDocsDefaultLimitIsFiveSections(t *testing.T) {
 	}
 }
 
-func TestQueryDocsLimitAboveTenClampsToTenWithoutError(t *testing.T) {
+func TestQueryDocsLargeLimitClampsToMaxWithoutError(t *testing.T) {
 	handler, db := newTestHandler(t)
 	testutil.SeedLibrary(t, db, libraryFixture("clamp-docs", "Clamp Docs", "1.0", "Limit checks", true))
-	seedRepeatedSections(t, db, "clamp-docs", "Clamp Section", "clampable topic body", 12)
+	seedRepeatedSections(t, db, "clamp-docs", "Clamp Section", "clampable topic body", 25)
 
 	text := toolText(t, handler, ToolQueryDocs, map[string]any{
 		"library_id": "clamp-docs",
@@ -214,8 +214,8 @@ func TestQueryDocsLimitAboveTenClampsToTenWithoutError(t *testing.T) {
 		"limit":      25,
 	})
 
-	if got := strings.Count(text, "*section_id:"); got != 10 {
-		t.Fatalf("limit 25 returned %d sections, want clamped to 10:\n%s", got, text)
+	if got := strings.Count(text, "*section_id:"); got != core.MaxSearchLimit {
+		t.Fatalf("limit 25 returned %d sections, want clamped to %d:\n%s", got, core.MaxSearchLimit, text)
 	}
 }
 
@@ -399,7 +399,7 @@ func TestQueryDocsSchemaTracksCoreBudgetPolicy(t *testing.T) {
 		"limit": {
 			"type": "integer",
 			"default": 5,
-			"maximum": 10,
+			"maximum": 20,
 			"description": "Max sections to return"
 		},
 		"max_chars": {

@@ -7,12 +7,14 @@ import (
 )
 
 // Output-budget policy for MCP query_docs and REST POST /api/search (D7).
-// The limit is clamped to a small maximum instead of erroring, and section
-// content is packed greedily in BM25 rank order into a character budget.
+// The limit is clamped to a small maximum instead of erroring, the offset is
+// clamped to [0, MaxSearchOffset], and section content is packed greedily in
+// BM25 rank order into a character budget.
 const (
 	DefaultSearchLimit    = 5
-	MaxSearchLimit        = 10
+	MaxSearchLimit        = 20
 	DefaultSearchMaxChars = 6000
+	MaxSearchOffset       = 100000
 )
 
 // TruncationMarker is appended to section content that was cut to fit the
@@ -26,15 +28,20 @@ const breadcrumbSeparator = " > "
 type BudgetOptions struct {
 	Limit    int
 	MaxChars int
+	// Offset skips the first Offset ranked matches (offset pagination); the
+	// zero value keeps the unpaginated behavior, so existing callers compile
+	// and behave unchanged.
+	Offset int
 }
 
 // BudgetResult is the outcome of a budgeted search: the packed results, the
 // real total match count behind the query (COUNT-based, independent of the
-// limit and of packing), whether anything was cut or dropped, and the
-// Markdown rendering of exactly those results.
+// limit, offset, and packing), the applied offset, whether anything was cut
+// or dropped, and the Markdown rendering of exactly those results.
 type BudgetResult struct {
 	Results          []SearchResult
 	TotalFound       int
+	Offset           int
 	Truncated        bool
 	RenderedMarkdown string
 }
@@ -57,6 +64,18 @@ func normalizeMaxChars(maxChars int) int {
 		return DefaultSearchMaxChars
 	}
 	return maxChars
+}
+
+// normalizeOffset clamps the requested skip count to the search policy; a
+// zero offset keeps the unpaginated behavior the MCP surface relies on.
+func normalizeOffset(offset int) int {
+	if offset < 0 {
+		return 0
+	}
+	if offset > MaxSearchOffset {
+		return MaxSearchOffset
+	}
+	return offset
 }
 
 // packResults fills the character budget in the given rank order. Results
