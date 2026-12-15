@@ -368,7 +368,7 @@ func TestUpgradeRestartsActiveService(t *testing.T) {
 			executable := installedBinary(t, "old binary", 0o755)
 			services := &fakeServiceManager{activeLevel: tc.level}
 
-			stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, executable, services), upgradeOptions{restart: true})
+			stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, executable, services), upgradeOptions{})
 			if err != nil {
 				t.Fatalf("upgrade returned error: %v\nstdout: %s", err, stdout)
 			}
@@ -382,12 +382,33 @@ func TestUpgradeRestartsActiveService(t *testing.T) {
 	}
 }
 
+func TestUpgradeNoRestartFlagSkipsServiceRestart(t *testing.T) {
+	newContent := "new binary"
+	stub := newUpgradeStub(t, releaseWithAssets("v1.1.0"), newContent, checksumLine(binaryAssetName(), sha256Hex(newContent)))
+	executable := installedBinary(t, "old binary", 0o755)
+	services := &fakeServiceManager{activeLevel: "user"}
+
+	stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, executable, services), upgradeOptions{noRestart: true})
+	if err != nil {
+		t.Fatalf("upgrade returned error: %v\nstdout: %s", err, stdout)
+	}
+	if !strings.Contains(stdout, "upgraded from v1.0.0 to v1.1.0") {
+		t.Errorf("stdout should still report the upgrade\ngot: %s", stdout)
+	}
+	if strings.Contains(stdout, "restarted") {
+		t.Errorf("--no-restart must not report a restart\ngot: %s", stdout)
+	}
+	if services.restartCalls != 0 {
+		t.Errorf("restart calls = %d, want 0", services.restartCalls)
+	}
+}
+
 func TestUpgradeSkipsRestartWhenUpToDate(t *testing.T) {
 	content := "old binary"
 	stub := newUpgradeStub(t, releaseWithAssets("v1.0.0"), content, "")
 	services := &fakeServiceManager{activeLevel: "user"}
 
-	stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, installedBinary(t, content, 0o755), services), upgradeOptions{restart: true})
+	stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, installedBinary(t, content, 0o755), services), upgradeOptions{})
 	if err != nil {
 		t.Fatalf("upgrade returned error: %v\nstdout: %s", err, stdout)
 	}
@@ -404,7 +425,7 @@ func TestUpgradeReportsNoServiceFound(t *testing.T) {
 	stub := newUpgradeStub(t, releaseWithAssets("v1.1.0"), newContent, checksumLine(binaryAssetName(), sha256Hex(newContent)))
 	services := &fakeServiceManager{}
 
-	stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, installedBinary(t, "old binary", 0o755), services), upgradeOptions{restart: true})
+	stdout, _, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, installedBinary(t, "old binary", 0o755), services), upgradeOptions{})
 	if err != nil {
 		t.Fatalf("upgrade returned error: %v\nstdout: %s", err, stdout)
 	}
@@ -422,7 +443,7 @@ func TestUpgradeReportsFailedRestartAsWarning(t *testing.T) {
 	executable := installedBinary(t, "old binary", 0o755)
 	services := &fakeServiceManager{activeLevel: "user", restartErr: errors.New("bus unavailable")}
 
-	stdout, stderr, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, executable, services), upgradeOptions{restart: true})
+	stdout, stderr, err := runUpgradeWith(t, upgradeTestDeps("v1.0.0", stub, executable, services), upgradeOptions{})
 	if err != nil {
 		t.Fatalf("a failed restart must stay a warning, not fail the command: %v", err)
 	}
@@ -463,7 +484,7 @@ func TestUpgradeHelpDocumentsFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade --help returned error: %v\nstdout: %s", err, stdout)
 	}
-	for _, want := range []string{"--check", "--restart", "checksums.txt", "atomic"} {
+	for _, want := range []string{"--check", "--no-restart", "checksums.txt", "atomic"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("upgrade help missing %q\n%s", want, stdout)
 		}

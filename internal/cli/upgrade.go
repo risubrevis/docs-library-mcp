@@ -13,8 +13,8 @@ import (
 )
 
 type upgradeOptions struct {
-	check   bool
-	restart bool
+	check     bool
+	noRestart bool
 }
 
 // upgradeDeps carries everything the flow touches outside the process so
@@ -48,13 +48,13 @@ Details worth knowing:
 - Versions follow the vX.Y.Z release tags. An unstamped build ("dev") counts as older than any release, so source builds are always offered the newest one.
 - The replacement keeps the executable permissions of the binary it replaces, and the install directory must be writable by the invoking user.
 - --check only reports whether a newer release exists; nothing is downloaded or modified.
-- --restart probes systemctl --user and then systemctl for the docs-library-mcp unit and restarts the first active one. When no unit is active nothing is restarted, and a failed restart is only a warning because the binary itself was already replaced.
-- A serve process that is currently running keeps executing the old binary until it exits; restart the systemd unit or run serve again to load the new version.
+- After a successful upgrade the service restart automatically: the command probes systemctl --user and then systemctl for the docs-library-mcp unit and restarts the first active one, so the freshly replaced binary serves right away. When no unit is active nothing is restarted, and a failed restart is only a warning because the binary itself was already replaced. Pass --no-restart to keep this run script-driven and skip the restart.
+- A serve process started outside systemd keeps executing the old binary until it exits; restart it manually or run serve again to load the new version.
 
 Exit status: 0 when already up to date, when --check finds nothing newer, or after a successful upgrade; 1 on network, checksum, or replacement failures.`,
 		Example: `docs-library-mcp upgrade
   docs-library-mcp upgrade --check
-  docs-library-mcp upgrade --restart`,
+  docs-library-mcp upgrade --no-restart`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			deps := newUpgradeDeps(version)
@@ -62,7 +62,7 @@ Exit status: 0 when already up to date, when --check finds nothing newer, or aft
 		},
 	}
 	cmd.Flags().BoolVar(&opts.check, "check", false, "only report whether a newer release exists; never download or modify the binary")
-	cmd.Flags().BoolVar(&opts.restart, "restart", false, "after a successful upgrade, restart the docs-library-mcp systemd service at whichever level (user or system) is active")
+	cmd.Flags().BoolVar(&opts.noRestart, "no-restart", false, "skip restarting the docs-library-mcp systemd service after a successful upgrade; restart behavior is on by default and only touches a unit that is actually active")
 	return cmd
 }
 
@@ -83,7 +83,7 @@ func executeUpgrade(ctx context.Context, out, errOut io.Writer, deps upgradeDeps
 		return err
 	}
 	fmt.Fprintf(out, "upgraded from %s to %s\n", deps.currentVersion, release.TagName)
-	if !opts.restart {
+	if opts.noRestart {
 		return nil
 	}
 	reportServiceRestart(ctx, out, errOut, deps.services)

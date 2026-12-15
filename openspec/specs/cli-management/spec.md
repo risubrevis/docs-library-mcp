@@ -207,7 +207,7 @@ The version command MUST print the build version, the commit the binary was buil
 - **THEN** the build version, commit, and default XDG paths are printed
 
 ### Requirement: upgrade command updates the binary in place
-The upgrade command MUST check for a newer release on GitHub, download the matching architecture binary, verify its SHA256, atomically replace the running binary, and optionally restart the local systemd service. It MUST accept --check to perform a check-only run and --restart to restart the service after a successful upgrade.
+The upgrade command MUST check for a newer release on GitHub, download the matching architecture binary, verify its SHA256, atomically replace the running binary, and restart the local systemd service afterwards by default — probing both the user-level and system-level docs-library-mcp unit. It MUST accept --check to perform a check-only run and --no-restart to skip the service restart after a successful upgrade.
 
 #### Scenario: Already up to date
 - **WHEN** upgrade is run and the current version is not older than the latest release
@@ -221,13 +221,17 @@ The upgrade command MUST check for a newer release on GitHub, download the match
 - **WHEN** upgrade --check is run
 - **THEN** the command prints whether an update is available without downloading or modifying the binary
 
-#### Scenario: Restart flag restarts the service
-- **WHEN** upgrade --restart is run and the upgrade succeeds and a systemd service is active
+#### Scenario: Upgrade restarts the active service by default
+- **WHEN** upgrade is run, the upgrade succeeds, and a systemd service is active
 - **THEN** the service is restarted and the restart status is reported
 
-#### Scenario: Restart flag with no active service
-- **WHEN** upgrade --restart is run and no systemd service is active
+#### Scenario: Upgrade with no active service
+- **WHEN** the upgrade succeeds and no systemd service is active
 - **THEN** the binary is replaced and the command notes that no service was found to restart
+
+#### Scenario: --no-restart skips the service restart
+- **WHEN** upgrade --no-restart is run, the upgrade succeeds, and a systemd service is active
+- **THEN** the binary is replaced, the service is left untouched, and no restart state is reported
 
 #### Scenario: Checksum failure aborts safely
 - **WHEN** the downloaded checksum does not match the binary
